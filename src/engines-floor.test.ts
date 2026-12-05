@@ -11,10 +11,14 @@ import { parse } from "yaml";
 //
 // The lockfile is read rather than `node_modules`: it records each locked version's floor whether or not the package is installed, and
 // its importer entry names the version this package's own dependencies resolve to.
+//
+// A required peer is installed at run time too (npm 7+, pnpm 8+), so its floor counts the same way. A contract package such as
+// `@a11ign/judge` is a peer (a11ign/a11ign ADR 0048, A11-537); the version the lockfile holds for it is the exact pin in `devDependencies`.
 
-type Manifest = { engines: { node: string }; dependencies?: Record<string, string> };
+type Manifest = { engines: { node: string }; dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
+type Importer = Record<string, { version: string }>;
 type Lockfile = {
-  importers: { ".": { dependencies: Record<string, { version: string }> } };
+  importers: { ".": { dependencies: Importer; devDependencies?: Importer } };
   packages: Record<string, { engines?: { node: string } }>;
 };
 
@@ -33,8 +37,10 @@ function isAbove(floor: number[], ceiling: number[]): boolean {
 
 function engineFloorViolations({ manifest, lockfile }: { manifest: Manifest; lockfile: Lockfile }): string[] {
   const declared = manifest.engines.node;
-  return Object.keys(manifest.dependencies ?? {}).flatMap((name) => {
-    const version = lockfile.importers["."].dependencies[name]?.version;
+  const root = lockfile.importers["."];
+  const runtime = [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.peerDependencies ?? {})];
+  return runtime.flatMap((name) => {
+    const version = (root.dependencies[name] ?? root.devDependencies?.[name])?.version;
     if (version === undefined) throw new Error(`${name} is not in the lockfile's root importer`);
     // The `(…)` peer suffix on an importer's version is not part of the `packages` key.
     const id = `${name}@${version.split("(")[0]}`;
@@ -75,4 +81,15 @@ test("a dependency whose floor is above the package's is named", () => {
 
 test("a dependency whose floor agrees with the package's is not named", () => {
   assert.deepEqual(engineFloorViolations(fixture(">=22.15.0", ">=22.15.0")), []);
+});
+
+test("a peer, locked through its devDependencies pin, whose floor is above the package's is named", () => {
+  const peer = {
+    manifest: { engines: { node: ">=22.15.0" }, peerDependencies: { "@a11ign/judge": "^0.5.12" } },
+    lockfile: {
+      importers: { ".": { dependencies: {}, devDependencies: { "@a11ign/judge": { version: "0.5.12(@a11ign/scorer@0.3.9)" } } } },
+      packages: { "@a11ign/judge@0.5.12": { engines: { node: ">=24" } } },
+    },
+  };
+  assert.deepEqual(engineFloorViolations(peer), ["@a11ign/judge@0.5.12 needs >=24, package says >=22.15.0"]);
 });

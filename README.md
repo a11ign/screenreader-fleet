@@ -98,7 +98,8 @@ change every time something new gets measured.
 
 This repository is the package: `package.json`, `src/` and this README sit at the root, and the README is the npm page. It moved here from
 [`a11ign/a11ign`](https://github.com/a11ign/a11ign) with its history. It depends on
-[`@a11ign/screenreader-worker`](https://github.com/a11ign/screenreader-worker) and `@a11ign/judge` **by name, from the registry**.
+[`@a11ign/screenreader-worker`](https://github.com/a11ign/screenreader-worker) and `@a11ign/judge` **by name, from the registry**. Judge is a
+peer dependency (`^0.5.12`), so a consumer such as `a11ign` installs one judge and one `@a11ign/evidence`, its own (a11ign/a11ign ADR 0048).
 
 **The fleet drives workers that have no authentication.** Anyone who can reach a worker's port can drive the browser and the screen
 reader on that machine (`SECURITY.md` in `a11ign/a11ign` says what else somebody must know first). Run it only on a network you control.

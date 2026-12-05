@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@a11ign/judge':
-        specifier: 0.5.11
-        version: 0.5.11(@a11ign/scorer@0.3.8)
       '@a11ign/screenreader-worker':
         specifier: 0.13.13
         version: 0.13.13
@@ -21,6 +18,9 @@ importers:
       '@a11ign/evidence':
         specifier: 0.5.0
         version: 0.5.0
+      '@a11ign/judge':
+        specifier: 0.5.12
+        version: 0.5.12(@a11ign/scorer@0.3.9)
       '@changesets/cli':
         specifier: 3.0.3
         version: 3.0.3
@@ -64,11 +64,11 @@ packages:
     resolution: {integrity: sha512-zBLSWIRjPj/oFv0lKVOiy7fOrKnzWhbVyz2eUR9tHAGuFpFAw8lFmZI1qlobF3j+65nfODHbJb9ltOrz22N2vA==}
     engines: {node: '>=20'}
 
-  '@a11ign/judge@0.5.11':
-    resolution: {integrity: sha512-xDLFI5VBXh1gGSLAmByylfslHduTH4/WPWyqy3+RFz5QeVjcuruVhlasYmENbrkaU4tpr1aBavj7+nXZcosmfQ==}
+  '@a11ign/judge@0.5.12':
+    resolution: {integrity: sha512-EGeWN/pr3uL3uW3ez5OtGJTo5ykljjwphJLu1uOB84lns6S1/5GYVvwE27Q+jKQzKnG9fairdq8Xuox7inAZFA==}
     engines: {node: '>=20'}
     peerDependencies:
-      '@a11ign/scorer': 0.3.8
+      '@a11ign/scorer': 0.3.9
       '@anthropic-ai/sdk': '>=0.106.0'
       '@huggingface/transformers': '>=3.0.0'
     peerDependenciesMeta:
@@ -77,8 +77,8 @@ packages:
       '@huggingface/transformers':
         optional: true
 
-  '@a11ign/scorer@0.3.8':
-    resolution: {integrity: sha512-f4o8W0SqOJ58rgi4gIEBDgd+GtKpxzKZa5pW5H2EONsaeOggNqM/tL43AouEiuaULrunnch8xP8TzMWesn9Y4g==}
+  '@a11ign/scorer@0.3.9':
+    resolution: {integrity: sha512-jezG7F8ix0D6VgP0+dsQ8WEMQMHUtXbQ/4TTwypaiYrPNlorCwtbVgm5A1Uyz/3ren/XG7MRF373DYo114B01w==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -1232,12 +1232,12 @@ snapshots:
 
   '@a11ign/evidence@0.5.0': {}
 
-  '@a11ign/judge@0.5.11(@a11ign/scorer@0.3.8)':
+  '@a11ign/judge@0.5.12(@a11ign/scorer@0.3.9)':
     dependencies:
       '@a11ign/evidence': 0.5.0
-      '@a11ign/scorer': 0.3.8
+      '@a11ign/scorer': 0.3.9
 
-  '@a11ign/scorer@0.3.8':
+  '@a11ign/scorer@0.3.9':
     dependencies:
       '@a11ign/evidence': 0.5.0
 
