@@ -232,7 +232,7 @@ function writeWeights(scorerDir: string) {
  * The pnpm layout: judge and scorer are SIBLINGS in the store, and the consumer sees only a symlink to the judge. So
  * `<consumer>/node_modules/@a11ign/scorer` does not exist, which is what `../../scorer/` from `dist/` read.
  */
-function pnpmLayout({ withScorer = true, withWeights = true } = {}) {
+function pnpmLayout({ withJudge = true, withScorer = true, withWeights = true } = {}) {
   const { root } = layouts();
   const store = join(root, "store", "node_modules", "@a11ign");
   const scorerDir = join(store, "scorer");
@@ -241,7 +241,7 @@ function pnpmLayout({ withScorer = true, withWeights = true } = {}) {
   if (withScorer && withWeights) writeWeights(scorerDir);
   const consumer = join(root, "consumer", "node_modules", "@a11ign");
   mkdirSync(consumer, { recursive: true });
-  symlinkSync(join(store, "judge"), join(consumer, "judge"), "dir");
+  if (withJudge) symlinkSync(join(store, "judge"), join(consumer, "judge"), "dir");
   return { from: join(consumer, "screenreader-fleet", "dist", "doctor.mjs"), scorerDir };
 }
 
@@ -298,6 +298,17 @@ test("judge: a scorer that cannot be resolved says so, rather than reporting wei
   assert.equal(check.ok, false, check.detail);
   assert.match(check.detail, /@a11ign\/scorer could not be resolved from @a11ign\/judge/);
   assert.doesNotMatch(check.detail, /trained scorer (is missing|present)/);
+});
+
+// Judge is a PEER of this package (a11ign/a11ign ADR 0048, A11-537), so an install that skips peers (`--legacy-peer-deps`, pnpm
+// with `autoInstallPeers: false`) leaves it out. The check must name judge, not send the operator to install the scorer.
+test("judge: a judge that cannot be resolved names the judge as this package's peer, not the scorer", () => {
+  const { from } = pnpmLayout({ withJudge: false });
+  const check = judgeCheckWithoutNodePath(from);
+  assert.equal(check.ok, false, check.detail);
+  assert.match(check.detail, /@a11ign\/judge could not be resolved/);
+  assert.match(check.fix ?? "", /install @a11ign\/judge \(a peer dependency of @a11ign\/screenreader-fleet\)/);
+  assert.doesNotMatch(check.detail, /@a11ign\/scorer could not be resolved/);
 });
 
 test("judge: inside a checkout the weights are the workspace scorer's, as before", async () => {

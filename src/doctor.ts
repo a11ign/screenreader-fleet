@@ -513,6 +513,11 @@ export function checkCrossPackageDist({ baseDir = MODULE_DIR } = {}) {
 //
 // Mirrors judge.ts's default deliberately: a doctor that disagrees with the thing it inspects is worse
 // than no doctor.
+/** The real path of `@a11ign/judge` as `from` resolves it. Judge is this package's PEER (a11ign/a11ign ADR 0048), so it may be absent. */
+function judgeEntryFrom(from: string): string {
+  return realpathSync(createRequire(from).resolve("@a11ign/judge"));
+}
+
 /**
  * Where the trained scorer's weights are, asked of `@a11ign/scorer` itself (a11ign/a11ign#3784).
  *
@@ -526,7 +531,7 @@ export function checkCrossPackageDist({ baseDir = MODULE_DIR } = {}) {
  * @returns {Promise<string>}
  */
 export async function scorerWeightsFor({ from = import.meta.url }: { from?: string; } = {}): Promise<string> {
-  const judgeEntry = realpathSync(createRequire(from).resolve("@a11ign/judge"));
+  const judgeEntry = judgeEntryFrom(from);
   const scorerEntry = realpathSync(createRequire(judgeEntry).resolve("@a11ign/scorer"));
   const { scorerPaths } = await import(pathToFileURL(scorerEntry).href);
   return scorerPaths().weights;
@@ -537,6 +542,13 @@ export async function checkJudge({ from = import.meta.url } = {}) {
   // on nullish — so an empty JUDGE_BACKEND matched no backend and reported a typo that nobody made.
   const backend = (process.env.JUDGE_BACKEND || "local").toLowerCase();
   if (backend === "local") {
+    try {
+      judgeEntryFrom(from);
+    } catch (error) {
+      // An install that skips peers leaves judge out; sending the operator to install the scorer would be the wrong fix.
+      return add("judge", false, `backend=local, but @a11ign/judge could not be resolved: ${(error as Error).message}`,
+        "install @a11ign/judge (a peer dependency of @a11ign/screenreader-fleet) beside @a11ign/screenreader-fleet");
+    }
     let weights;
     try {
       weights = await scorerWeightsFor({ from });
