@@ -17,7 +17,7 @@
 # scheduled workflows after 60 days without activity and a sweep that stops silently reads as slow reviewers.
 #
 # AN APPROVING REVIEW MARKS A DRAFT READY AND ARMS IT (a11ign/a11ign#4969, ported here by a11ign/a11ign#5045). `arm` ignores drafts and no event of
-# its own fires on a review, so the review is the trigger: `relay` (on `pull_request_review`) hands the pull request number to `main`'s copy of
+# its own fires on a review, so the review is the trigger: `relay` (on `pull_request_review`, and since A11-536 on `pull_request` too) hands the pull request number to `main`'s copy of
 # this file, and `arm-approved` (on `workflow_dispatch`, which the policy already accepts) marks it ready and arms it. `pull_request_review` runs
 # the BRANCH'S copy of the file, so no job that mints may ride it: `relay` holds `actions: write` on `GITHUB_TOKEN` and mints nothing.
 #
@@ -95,8 +95,9 @@ jobs:
       id-token: write
     runs-on: ubuntu-latest
     steps:
-      # `main`'s own copy of `.github/auto-arm.jq`: this job runs only on a `push` to `main` and on a dispatch of `main`, where a checkout WITHOUT `ref:` is
-      # `main`'s commit, never a pull request's, so this runs nothing a pull request wrote.
+      # `main`'s own copy of `.github/auto-arm.jq`: this job runs only on a `push` to `main` and on a `pr`-less dispatch, never on a pull-request event, so a
+      # checkout WITHOUT `ref:` is never a pull request's commit and this runs nothing a pull request wrote. (A dispatch from another branch checks out
+      # that branch, and the policy refuses it a token, so it arms nothing.)
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
