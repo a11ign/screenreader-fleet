@@ -14,7 +14,9 @@
 #
 # NO STORED REGISTRY TOKEN AND NO `A11IGN_BOT_TOKEN`: there is no pull request to open, so nothing here needs the bot. The publish
 # authenticates with the OIDC token the called workflow's `publish` job is minted in the `npm-publish` environment (limited to `main`),
-# which is why this job holds `id-token: write`: a called workflow can keep or reduce a permission and never gain one.
+# which is why this job holds `id-token: write`: a called workflow can keep or reduce a permission and never gain one. The same is why it
+# holds `attestations: write` (A11-546): the called workflow attests each published package's CycloneDX SBOM with `actions/attest-sbom`, and
+# GitHub refuses the call at startup when the caller does not grant what a called job asks for.
 name: release
 
 on:
@@ -30,12 +32,13 @@ jobs:
       contents: write
       checks: read
       id-token: write
+      attestations: write
     # ONE RELEASE AT A TIME, AND NEVER CANCELLED IN FLIGHT: a publish cancelled half way cannot be rolled back. The called workflow carries the
     # same block; where GitHub honours neither, two runs end in a refused push of a tag, never a moved one.
     concurrency:
       group: release
       cancel-in-progress: false
-    uses: a11ign/toolchain/.github/workflows/release-per-merge.yml@1aa1808e3b9696625a911fe41840311fb987eeba
+    uses: a11ign/toolchain/.github/workflows/release-per-merge.yml@f9ee32011360acdc62160adf8bd12fef7f50489e
     with:
       kind: npm
       gate-check: gate
