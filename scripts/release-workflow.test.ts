@@ -43,6 +43,11 @@ const PROPERTIES: { name: string; holds: (workflow: Workflow, text: string) => b
   { name: "has no job that creates a branch or a pull request", holds: (w) => !createsABranchOrPullRequest(w) },
   { name: "does not use A11IGN_BOT_TOKEN", holds: (w) => !JSON.stringify(w).includes("A11IGN_BOT_TOKEN") },
   { name: "the calling job holds id-token: write", holds: (w) => callers(w).some((job) => job.permissions?.["id-token"] === "write") },
+  {
+    // The called workflow's `attest` job asks for it, and a called workflow can keep or reduce a permission and never gain one (A11-546).
+    name: "the calling job holds attestations: write",
+    holds: (w) => callers(w).some((job) => job.permissions?.attestations === "write"),
+  },
   { name: "the calling job publishes to the registry (kind: npm)", holds: (w) => callers(w).some((job) => job.with?.kind === "npm") },
   {
     name: "the calling job never cancels a release in flight",
@@ -76,6 +81,7 @@ test("CONTROL: the version-pull-request workflow it replaced is refused for each
     "has no job that creates a branch or a pull request",
     "does not use A11IGN_BOT_TOKEN",
     "the calling job holds id-token: write",
+    "the calling job holds attestations: write",
     "the calling job publishes to the registry (kind: npm)",
     "the calling job never cancels a release in flight",
   ]);
@@ -111,6 +117,7 @@ const MUTATIONS: { breaks: string; edit: (workflow: Workflow) => void }[] = [
     edit: (w) => void (callers(w)[0].with = { ...callers(w)[0].with, token: "${{ secrets.A11IGN_BOT_TOKEN }}" }),
   },
   { breaks: "the calling job holds id-token: write", edit: (w) => void delete callers(w)[0].permissions!["id-token"] },
+  { breaks: "the calling job holds attestations: write", edit: (w) => void delete callers(w)[0].permissions!.attestations },
   { breaks: "the calling job publishes to the registry (kind: npm)", edit: (w) => void (callers(w)[0].with!.kind = "tag") },
   { breaks: "the calling job never cancels a release in flight", edit: (w) => void (callers(w)[0].concurrency!["cancel-in-progress"] = true) },
   { breaks: "has no workflow_dispatch", edit: (w) => void (w.on!.workflow_dispatch = {}) },
