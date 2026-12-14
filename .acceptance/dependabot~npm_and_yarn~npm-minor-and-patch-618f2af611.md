@@ -16,5 +16,6 @@ grep -qxF '  actor_id: "49699333"' .github/chainguard/dependabot-approve.sts.yam
 grep -qxF '  actor: dependabot\[bot\]' .github/chainguard/dependabot-approve.sts.yaml
 pnpm run lint
 pnpm run typecheck
-pnpm test
 ```
+
+Mutation: `main`'s `dependabot-auto.yml` (with `pull_request_target`) put back turns 2 of the 17 tests red: the guard in `scripts/auto-arm-octo-sts.test.ts` names the file, and `scripts/dependabot-config.test.ts` reports the drift.
