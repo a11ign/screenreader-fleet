@@ -92,7 +92,7 @@
   ],
   "dependencies": {
     "@a11ign/screenreader-worker": "0.13.13",
-    "@a11ign/toolchain": "0.15.0"
+    "@a11ign/toolchain": "0.17.0"
   },
   "peerDependencies": {
     "@a11ign/judge": "^0.5.12"
@@ -100,17 +100,17 @@
   "devDependencies": {
     "@a11ign/evidence": "0.5.0",
     "@a11ign/judge": "0.5.12",
-    "@changesets/cli": "3.0.3",
+    "@changesets/cli": "3.1.0",
     "@eslint/js": "^10.0.1",
-    "@rslib/core": "1.0.7",
+    "@rslib/core": "1.1.1",
     "@rstest/core": "0.12.6",
-    "@types/node": "^26.6.6",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "jiti": "^2.7.0",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.73.0",
+    "typescript-eslint": "^8.74.0",
     "yaml": "^2.9.1"
   },
   "engines": {
