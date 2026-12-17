@@ -134,18 +134,29 @@ export async function recoverCapture(worker: string, captureId: string) {
  * tolerance for a box gone for minutes; a gate wants an answer quickly. So this asks once, immediately,
  * and a caller that wants to wait first passes `beforeRecovery`.
  *
+ * `pollFailureLimit` is how many consecutive failed polls end the wait (default `MAX_POLL_FAILURES`, 5).
+ * `Infinity` retries a failed poll until `timeoutMs`, so the operation's own deadline is the only way the
+ * poll loop gives up: for a caller that owns the box and would rather wait than abandon a capture the
+ * worker is still running. It applies to the async (poll) path only.
+ * With `Infinity` a worker answer the poll does not understand is retried too, and the last cause is
+ * replaced by the deadline's `ETIMEDOUT` if it never recovers.
+ *
  * @param {{ worker: string, body: object, timeoutMs?: number,
  *           beforeRecovery?: (error: unknown) => Promise<void>,
- *           onProgress?: (progress: object) => void, sync?: boolean }} request
+ *           onProgress?: (progress: object) => void, sync?: boolean, pollFailureLimit?: number }} request
  */
 export async function captureTolerantly({ worker, body, timeoutMs = CAPTURE_CLIENT_TIMEOUT_MS, beforeRecovery,
-  onProgress, sync = syncByEnv() }: {
+  onProgress, sync = syncByEnv(), pollFailureLimit = MAX_POLL_FAILURES }: {
         worker: string; body: object; timeoutMs?: number;
         beforeRecovery?: (error: unknown) => Promise<void>;
-        onProgress?: (progress: object) => void; sync?: boolean;
+        onProgress?: (progress: object) => void; sync?: boolean; pollFailureLimit?: number;
     }) {
+  // Refused up front: 0, a negative or NaN would make the poll loop throw `undefined` (or never stop).
+  if (typeof pollFailureLimit !== "number" || Number.isNaN(pollFailureLimit) || pollFailureLimit < 1) {
+    throw new RangeError(`pollFailureLimit must be a number of at least 1 (or Infinity), got ${String(pollFailureLimit)}`);
+  }
   const captureId = randomUUID();
-  if (!sync) return pollForResult({ worker, body, captureId, timeoutMs, onProgress });
+  if (!sync) return pollForResult({ worker, body, captureId, timeoutMs, onProgress, pollFailureLimit });
   // Said once, at the moment it applies, rather than at import: the synchronous form holds a connection
   // open and silent for the whole capture, which is the shape that lost 9 of 40 responses on this fleet.
   process.stderr.write("A11Y_SYNC_CAPTURE — holding one connection open for this capture\n");
@@ -183,9 +194,9 @@ export async function captureTolerantly({ worker, body, timeoutMs = CAPTURE_CLIE
  * @param {{ worker: string, body: object, captureId: string, timeoutMs: number,
  *           onProgress?: (progress: object) => void }} request
  */
-async function pollForResult({ worker, body, captureId, timeoutMs, onProgress }: {
+async function pollForResult({ worker, body, captureId, timeoutMs, onProgress, pollFailureLimit }: {
         worker: string; body: object; captureId: string; timeoutMs: number;
-        onProgress?: (progress: object) => void;
+        onProgress?: (progress: object) => void; pollFailureLimit: number;
     }) {
   const deadline = Date.now() + timeoutMs;
   let accepted;
@@ -201,7 +212,7 @@ async function pollForResult({ worker, body, captureId, timeoutMs, onProgress }:
       // of trouble, before asking, is what the audit's remedy forbids: it would risk a second real
       // capture running under a worker that already accepted the first.
       return pollForResult({
-        worker, body, captureId: randomUUID(), timeoutMs: Math.max(0, deadline - Date.now()), onProgress,
+        worker, body, captureId: randomUUID(), timeoutMs: Math.max(0, deadline - Date.now()), onProgress, pollFailureLimit,
       });
     }
     // reconciled.state === "running": the worker DID accept it under the id we already hold -- the 202
@@ -212,7 +223,7 @@ async function pollForResult({ worker, body, captureId, timeoutMs, onProgress }:
   // is not an error and must not be retried -- it is the additive-field contract this project uses for
   // every wire change, and it means a host can be deployed before the fleet.
   if (accepted && accepted.status !== 202) return { ...accepted, recovered: false, pollsSurvived: 0 };
-  return awaitCompletion({ worker, captureId, deadline, timeoutMs, onProgress });
+  return awaitCompletion({ worker, captureId, deadline, timeoutMs, onProgress, pollFailureLimit });
 }
 
 /**
@@ -264,11 +275,11 @@ async function reconcileLostAcceptance(worker: string, captureId: string, deadli
  * only in the connection that was carrying it.
  *
  * @param {{ worker: string, captureId: string, deadline: number, timeoutMs: number,
- *           onProgress?: (progress: object) => void }} request
+ *           onProgress?: (progress: object) => void, pollFailureLimit: number }} request
  */
-async function awaitCompletion({ worker, captureId, deadline, timeoutMs, onProgress }: {
+async function awaitCompletion({ worker, captureId, deadline, timeoutMs, onProgress, pollFailureLimit }: {
         worker: string; captureId: string; deadline: number; timeoutMs: number;
-        onProgress?: (progress: object) => void;
+        onProgress?: (progress: object) => void; pollFailureLimit: number;
     }) {
   let transportFailures = 0;
   let survived = 0;
@@ -295,7 +306,7 @@ async function awaitCompletion({ worker, captureId, deadline, timeoutMs, onProgr
     // to survive.
     if (poll.unreachable) survived += 1;
     transportFailures = poll.unreachable ? transportFailures + 1 : 0;
-    if (transportFailures >= MAX_POLL_FAILURES) throw poll.error;
+    if (transportFailures >= pollFailureLimit) throw poll.error;
   }
   throw Object.assign(new Error(`capture ${captureId} did not finish within ${timeoutMs} ms`),
     { code: "ETIMEDOUT" });
