@@ -1,0 +1,36 @@
+{
+ "capture": {
+  "url": "https://example.test/",
+  "structure": {
+   "headings": [],
+   "links": [],
+   "landmarks": []
+  },
+  "diagnostics": [
+   {
+    "event": "pageState",
+    "heading": 0,
+    "link": 5
+   },
+   {
+    "event": "sweep",
+    "type": "headings",
+    "prevStop": "end"
+   },
+   {
+    "event": "sweep",
+    "type": "links",
+    "prevStop": "end"
+   },
+   {
+    "event": "sweep",
+    "type": "landmarks",
+    "prevStop": "end"
+   },
+   {
+    "event": "focusOrder",
+    "stop": "end"
+   }
+  ]
+ }
+}

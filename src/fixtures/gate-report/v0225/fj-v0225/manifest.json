@@ -1,0 +1,39 @@
+{
+ "version": 1,
+ "job": "fj-v0225",
+ "state": "done",
+ "captures": [
+  {
+   "page": "page-a",
+   "pass": 1,
+   "file": "page-a.json",
+   "box": "box-1",
+   "status": "done",
+   "error": null
+  },
+  {
+   "page": "page-b",
+   "pass": 1,
+   "file": "page-b.json",
+   "box": "box-1",
+   "status": "done",
+   "error": null
+  },
+  {
+   "page": "page-c",
+   "pass": 1,
+   "file": "page-c.json",
+   "box": "box-1",
+   "status": "done",
+   "error": null
+  },
+  {
+   "page": "page-d",
+   "pass": 1,
+   "file": "page-d.json",
+   "box": "box-1",
+   "status": "done",
+   "error": null
+  }
+ ]
+}

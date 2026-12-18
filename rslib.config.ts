@@ -15,6 +15,7 @@ const BIN_ENTRIES = {
   doctor: "./src/doctor.ts",
   "check-worker-code": "./src/check-worker-code.ts",
   "compare-workers": "./src/compare-workers.ts",
+  "gate-report": "./src/gate-report.ts",
   "guest-run": "./src/guest-run.ts",
   "normalise-fleet": "./src/normalise-fleet.ts",
 };

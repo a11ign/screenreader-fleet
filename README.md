@@ -19,6 +19,21 @@ try {
 }
 ```
 
+## Did the captures find the structure their pages have?
+
+Two empty captures agree with each other, so agreement alone cannot tell a good release from one whose structure sweeps all skipped
+(the v0.22.5 gate, A11-711). `a11ign-gate-report` reads a fetched job and fails on that shape. It reaches no service:
+
+```bash
+fleet job fetch <id> --to <dir>
+npx a11ign-gate-report --dir=<dir>/<id> [--baseline=<dir>/<last good gate's id>] [--json]
+```
+
+It prints `captures`, `failed`, `withStructure`, `allSweepsSkipped`, `emptyWithStructure`, `dialogAtStart` and the walk endings, each with
+the baseline beside it, and a last line `CORRECTNESS: ok` or `CORRECTNESS: FAIL` (exit 0, 1; 2 for a usage error). The baseline is
+informational: the verdict depends on the candidate alone. `withStructure` says how many captures were on a page with headings or links,
+so a smoke can prove it could have seen the failure.
+
 ## A lease, not a lifecycle you own
 
 `leaseWorker` decides what to capture against in priority order: an explicit worker you named, then
