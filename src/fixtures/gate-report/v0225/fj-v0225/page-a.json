@@ -1,0 +1,36 @@
+{
+ "capture": {
+  "url": "https://example.test/",
+  "structure": {
+   "headings": [],
+   "links": [],
+   "landmarks": []
+  },
+  "diagnostics": [
+   {
+    "event": "pageState",
+    "heading": 3,
+    "link": 12
+   },
+   {
+    "event": "sweep",
+    "type": "headings",
+    "prevStop": "browseModeNotEstablished"
+   },
+   {
+    "event": "sweep",
+    "type": "links",
+    "prevStop": "browseModeNotEstablished"
+   },
+   {
+    "event": "sweep",
+    "type": "landmarks",
+    "prevStop": "browseModeNotEstablished"
+   },
+   {
+    "event": "focusOrder",
+    "stop": "end"
+   }
+  ]
+ }
+}
