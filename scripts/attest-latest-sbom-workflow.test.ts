@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parse } from "yaml";
 
 // THE ONE-OFF SBOM BACKFILL (A11-725) IS READ AS YAML. It holds `id-token: write` and `attestations: write` and is dispatched by hand, so what
@@ -72,4 +76,60 @@ test("each property is live: a mutation that breaks one names it", () => {
     "checks the downloaded sha512 against the registry's integrity",
   ]);
   assert.deepEqual(mutate((w) => void (w.jobs!.attest.environment = "npm-publish")), ["publishes nothing"]);
+});
+
+// THE GUARD STEP IS RUN, not only read: its `run` script is lifted from the YAML and executed with `npm` and `curl` stubbed on PATH, so a step that
+// keeps the right words and skips the comparison is caught. `openssl` and `base64` are the real ones.
+const TARBALL = "the bytes the registry serves";
+const integrityOf = (bytes: string) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+
+function runGuardStep(options: { version: string; latest: string; registryIntegrity: string }) {
+  const script = ((parse(text) as Workflow).jobs!.attest.steps ?? []).find((step) => /dist-tags\.latest/.test(step.run ?? ""))!.run!;
+  const dir = mkdtempSync(join(tmpdir(), "attest-guard-"));
+  const stub = (name: string, body: string) => {
+    writeFileSync(join(dir, name), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  };
+  stub("npm", 'case "$3" in\n  dist-tags.latest) echo "$STUB_LATEST";;\n  dist.integrity) echo "$STUB_INTEGRITY";;\n  dist.tarball) echo "https://registry.example/x.tgz";;\nesac');
+  stub("curl", 'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; printf %s "$STUB_BYTES" > "$out"');
+  writeFileSync(join(dir, "step.sh"), script);
+  const result = spawnSync("bash", [join(dir, "step.sh")], {
+    encoding: "utf8",
+    env: {
+      PATH: `${dir}:${process.env.PATH}`,
+      NAME: "@a11ign/example",
+      SLUG: "a11ign-example",
+      VERSION: options.version,
+      RUNNER_TEMP: dir,
+      GITHUB_OUTPUT: join(dir, "out"),
+      STUB_LATEST: options.latest,
+      STUB_INTEGRITY: options.registryIntegrity,
+      STUB_BYTES: TARBALL,
+    },
+  });
+  return { status: result.status, output: result.stdout + result.stderr, outputs: existsSync(join(dir, "out")) ? readFileSync(join(dir, "out"), "utf8") : "" };
+}
+
+test("the guard step passes a version that is the registry's latest and whose bytes match its integrity", () => {
+  const run = runGuardStep({ version: "1.2.3", latest: "1.2.3", registryIntegrity: integrityOf(TARBALL) });
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.outputs, /sbom-file=a11ign-example-1\.2\.3\.cdx\.json/);
+});
+
+test("the guard step refuses a version that is not the registry's latest", () => {
+  const run = runGuardStep({ version: "1.2.2", latest: "1.2.3", registryIntegrity: integrityOf(TARBALL) });
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /not the registry's latest/);
+});
+
+test("the guard step refuses bytes whose sha512 is not the registry's integrity", () => {
+  const run = runGuardStep({ version: "1.2.3", latest: "1.2.3", registryIntegrity: integrityOf("other bytes") });
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /sha512 mismatch/);
+});
+
+test("the guard step refuses a value that is not a version", () => {
+  const run = runGuardStep({ version: "1.2.3; rm -rf x", latest: "1.2.3", registryIntegrity: integrityOf(TARBALL) });
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /not a version/);
 });
