@@ -1,0 +1,67 @@
+# ONE-OFF BACKFILL (A11-725): attests the CycloneDX SBOM of this package's LATEST published version, which the release's `attest` job never
+# signed because it gave up on the registry's lag (hey-proxie/toolchain#92 fixed that, 7b8fe58). A failed job of an old run cannot be re-run: it
+# re-runs the old run's workflow, which pins a toolchain commit that has moved. So this workflow does what that job does, from `main`:
+# fetch the tarball the registry serves, check its sha512 against the registry's own integrity, and sign the version's SBOM with the same action
+# at the same pin as the toolchain's `attest` job. Older versions stay unattested.
+#
+# `workflow_dispatch` is safe here because nothing is published and the job refuses any ref but `main`. It is run by a person, never by a worker.
+name: attest-latest-sbom
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to attest. It must be the registry's `latest`.
+        required: true
+        type: string
+      sbom-run-id:
+        description: Only when the version has no GitHub Release (its `tag` job failed). The release run whose `release-sboms` artifact holds its SBOM.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    env:
+      NAME: "@a11ign/screenreader-fleet"
+      SLUG: a11ign-screenreader-fleet
+      VERSION: ${{ inputs.version }}
+      RUN_ID: ${{ inputs.sbom-run-id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: The version is the registry's latest, and the registry's tarball matches its integrity
+        id: pack
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $VERSION"; exit 1; }
+          latest=$(npm view "$NAME" dist-tags.latest)
+          [ "$latest" = "$VERSION" ] || { echo "refusing: $VERSION is not the registry's latest ($latest)"; exit 1; }
+          integrity=$(npm view "$NAME@$VERSION" dist.integrity)
+          url=$(npm view "$NAME@$VERSION" dist.tarball)
+          mkdir -p "$RUNNER_TEMP/tarballs"
+          tgz="$RUNNER_TEMP/tarballs/$SLUG-$VERSION.tgz"
+          curl -fsSL "$url" -o "$tgz"
+          actual="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
+          [ "$actual" = "$integrity" ] || { echo "sha512 mismatch: registry $integrity, downloaded $actual"; exit 1; }
+          echo "tarball=$tgz" >> "$GITHUB_OUTPUT"
+          echo "sbom-file=$SLUG-$VERSION.cdx.json" >> "$GITHUB_OUTPUT"
+      - name: The SBOM, from the version's GitHub Release
+        if: inputs.sbom-run-id == ''
+        run: gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p "${{ steps.pack.outputs.sbom-file }}" -D "$RUNNER_TEMP/sbom"
+      - name: The SBOM, from the release run's artifact
+        if: inputs.sbom-run-id != ''
+        run: gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n release-sboms -D "$RUNNER_TEMP/sbom"
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: ${{ steps.pack.outputs.tarball }}
+          sbom-path: ${{ runner.temp }}/sbom/${{ steps.pack.outputs.sbom-file }}
