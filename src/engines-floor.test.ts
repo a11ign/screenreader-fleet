@@ -12,8 +12,8 @@ import { parse } from "yaml";
 // The lockfile is read rather than `node_modules`: it records each locked version's floor whether or not the package is installed, and
 // its importer entry names the version this package's own dependencies resolve to.
 //
-// A required peer is installed at run time too (npm 7+, pnpm 8+), so its floor counts the same way. A contract package such as
-// `@a11ign/judge` is a peer (a11ign/a11ign ADR 0048, A11-537); the version the lockfile holds for it is the exact pin in `devDependencies`.
+// A peer is counted even when it is optional: a consumer that judges runs it beside this package, so its floor binds that install. A contract
+// package such as `@a11ign/judge` is an optional peer (a11ign/a11ign ADR 0048, A11-537, A11-776); the version the lockfile holds for it is the exact pin in `devDependencies`.
 
 type Manifest = { engines: { node: string }; dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
 type Importer = Record<string, { version: string }>;

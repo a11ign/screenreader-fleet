@@ -513,7 +513,7 @@ export function checkCrossPackageDist({ baseDir = MODULE_DIR } = {}) {
 //
 // Mirrors judge.ts's default deliberately: a doctor that disagrees with the thing it inspects is worse
 // than no doctor.
-/** The real path of `@a11ign/judge` as `from` resolves it. Judge is this package's PEER (a11ign/a11ign ADR 0048), so it may be absent. */
+/** The real path of `@a11ign/judge` as `from` resolves it. Judge is this package's optional PEER (a11ign/a11ign ADR 0048, A11-776), so it may be absent. */
 function judgeEntryFrom(from: string): string {
   return realpathSync(createRequire(from).resolve("@a11ign/judge"));
 }
@@ -547,7 +547,7 @@ export async function checkJudge({ from = import.meta.url } = {}) {
     } catch (error) {
       // An install that skips peers leaves judge out; sending the operator to install the scorer would be the wrong fix.
       return add("judge", false, `backend=local, but @a11ign/judge could not be resolved: ${(error as Error).message}`,
-        "install @a11ign/judge (a peer dependency of @a11ign/screenreader-fleet) beside @a11ign/screenreader-fleet");
+        "install @a11ign/judge (an optional peer of @a11ign/screenreader-fleet, needed for JUDGE_BACKEND=local) beside @a11ign/screenreader-fleet");
     }
     let weights;
     try {
