@@ -14,7 +14,11 @@ import { join, resolve } from "node:path";
 // - in `peerDependencies`, a caret range that admits the version `devDependencies` pins exactly, which is the version the tests run against.
 //   The floor starts at that version (the ADR). Dependabot moves the `devDependencies` pin and never the peer, so a later pin inside the
 //   range passes, and one that leaves the range (a judge minor bump) fails until a person widens the peer;
-// - required, since the doctor treats a missing judge as a failed check (`judge: true` in `doctor.ts`).
+// - optional (`peerDependenciesMeta`). `control` takes this package as a deployed fleet layer and may declare nothing but the two layers
+//   (ADR 0012, ADR 0045), and it never uses judge. A required peer made `pnpm install` there report an unmet peer and pulled judge, scorer
+//   and evidence into the closure beside the fleet SSH key (A11-776). An optional peer that is present still resolves to the consumer's
+//   one copy, and a present one outside the range is still refused. The doctor's `judge` check fails when judge is absent and the backend
+//   is local.
 
 const CONTRACT_PACKAGES = ["@a11ign/evidence", "@a11ign/judge", "@a11ign/scorer"];
 
@@ -53,8 +57,8 @@ function peerRefusals(name: string, manifest: Manifest): string[] {
   if (!caretAdmits(peerRange, testedVersion)) {
     refusals.push(`${name}: peer range ${peerRange} does not admit the version devDependencies pins (${testedVersion ?? "none"})`);
   }
-  if (manifest.peerDependenciesMeta?.[name]?.optional === true) {
-    refusals.push(`${name}: the peer is optional, so an install without it succeeds and the doctor fails later`);
+  if (manifest.peerDependenciesMeta?.[name]?.optional !== true) {
+    refusals.push(`${name}: the peer is required, so a consumer that never uses it (the control plane, ADR 0012) must install it`);
   }
   return refusals;
 }
@@ -70,6 +74,7 @@ test("no contract package is a dependency, and each peer's range admits the vers
   const manifest = JSON.parse(readFileSync(join(resolve(import.meta.dirname, ".."), "package.json"), "utf8")) as Manifest;
   assert.deepEqual(contractEdgeRefusals(manifest), []);
   assert.ok(manifest.peerDependencies?.["@a11ign/judge"] !== undefined, "positive control: judge is declared as a peer, so the peer rules had something to read");
+  assert.equal(manifest.peerDependenciesMeta?.["@a11ign/judge"]?.optional, true, "positive control: judge's peer is marked optional");
 });
 
 test("control: a contract package in dependencies is refused, the way judge 0.5.11 was declared", () => {
@@ -78,21 +83,25 @@ test("control: a contract package in dependencies is refused, the way judge 0.5.
   ]);
 });
 
-test("control: a peer that does not admit the tested version, or that is optional, is refused", () => {
+test("control: a peer that does not admit the tested version, or that is required, is refused", () => {
   assert.deepEqual(contractEdgeRefusals({
     peerDependencies: { "@a11ign/judge": "^0.5.12", "@a11ign/evidence": ">=0.5.0", "@a11ign/scorer": "^0.3.9" },
-    peerDependenciesMeta: { "@a11ign/scorer": { optional: true } },
+    peerDependenciesMeta: {
+      "@a11ign/evidence": { optional: true },
+      "@a11ign/judge": { optional: true },
+    },
     devDependencies: { "@a11ign/judge": "0.6.0", "@a11ign/evidence": "0.5.0", "@a11ign/scorer": "0.3.9" },
   }), [
     "@a11ign/evidence: peer range >=0.5.0 does not admit the version devDependencies pins (0.5.0)",
     "@a11ign/judge: peer range ^0.5.12 does not admit the version devDependencies pins (0.6.0)",
-    "@a11ign/scorer: the peer is optional, so an install without it succeeds and the doctor fails later",
+    "@a11ign/scorer: the peer is required, so a consumer that never uses it (the control plane, ADR 0012) must install it",
   ]);
 });
 
 test("control: a tested version below the peer's floor, or with no devDependencies pin, is refused", () => {
   assert.deepEqual(contractEdgeRefusals({
     peerDependencies: { "@a11ign/judge": "^0.5.12", "@a11ign/scorer": "^0.3.9" },
+    peerDependenciesMeta: { "@a11ign/judge": { optional: true }, "@a11ign/scorer": { optional: true } },
     devDependencies: { "@a11ign/judge": "0.5.11" },
   }), [
     "@a11ign/judge: peer range ^0.5.12 does not admit the version devDependencies pins (0.5.11)",
@@ -103,14 +112,16 @@ test("control: a tested version below the peer's floor, or with no devDependenci
 test("control: a Dependabot bump of the devDependencies pin inside the peer range is accepted", () => {
   assert.deepEqual(contractEdgeRefusals({
     peerDependencies: { "@a11ign/judge": "^0.5.12" },
+    peerDependenciesMeta: { "@a11ign/judge": { optional: true } },
     devDependencies: { "@a11ign/judge": "0.5.13" },
   }), []);
 });
 
-test("control: a required peer at the tested version's caret, beside a non-contract dependency, is accepted", () => {
+test("control: an optional peer at the tested version's caret, beside a non-contract dependency, is accepted", () => {
   assert.deepEqual(contractEdgeRefusals({
     dependencies: { "@a11ign/toolchain": "0.15.0" },
     peerDependencies: { "@a11ign/judge": "^0.5.12" },
+    peerDependenciesMeta: { "@a11ign/judge": { optional: true } },
     devDependencies: { "@a11ign/evidence": "0.5.0", "@a11ign/judge": "0.5.12" },
   }), []);
 });

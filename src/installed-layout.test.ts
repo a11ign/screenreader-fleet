@@ -300,14 +300,14 @@ test("judge: a scorer that cannot be resolved says so, rather than reporting wei
   assert.doesNotMatch(check.detail, /trained scorer (is missing|present)/);
 });
 
-// Judge is a PEER of this package (a11ign/a11ign ADR 0048, A11-537), so an install that skips peers (`--legacy-peer-deps`, pnpm
-// with `autoInstallPeers: false`) leaves it out. The check must name judge, not send the operator to install the scorer.
+// Judge is an OPTIONAL peer of this package (a11ign/a11ign ADR 0048, A11-776), so an install without it is the normal case for a consumer
+// that does not judge (`control`), and so is an install that skips peers (`--legacy-peer-deps`, pnpm with `autoInstallPeers: false`). The check must name judge, not send the operator to install the scorer.
 test("judge: a judge that cannot be resolved names the judge as this package's peer, not the scorer", () => {
   const { from } = pnpmLayout({ withJudge: false });
   const check = judgeCheckWithoutNodePath(from);
   assert.equal(check.ok, false, check.detail);
   assert.match(check.detail, /@a11ign\/judge could not be resolved/);
-  assert.match(check.fix ?? "", /install @a11ign\/judge \(a peer dependency of @a11ign\/screenreader-fleet\)/);
+  assert.match(check.fix ?? "", /install @a11ign\/judge \(an optional peer of @a11ign\/screenreader-fleet, needed for JUDGE_BACKEND=local\)/);
   assert.doesNotMatch(check.detail, /@a11ign\/scorer could not be resolved/);
 });
 
