@@ -249,12 +249,10 @@ else
   warn 'requirements.yml not found -- is the checkout complete?'
 fi
 
-# #1870: `fleet-playbook.mjs`'s fleet-hold check (#1839/#1841) shells out to `gh` to ask whether an open
-# `fleet-gated` row carries an unexpired `Fleet-hold-until:` before `fleet:deploy`/`fleet:provision`
-# proceed -- so `gh` is now a CONTROL-role dependency, not just something an interactive session happens
-# to have. Debian ships no `gh` package at all (unlike Node, this is not a version-skew problem, it is a
-# missing package), so this follows GitHub's own published apt repository rather than guessing at a distro
-# package name that does not exist.
+# #1870: control's fleet-hold check (`src/fleet-playbook.ts`) asks `gh` whether an open `fleet-gated` row carries an
+# unexpired `Fleet-hold-until:` before `fleet:deploy`/`fleet:provision` proceed. NO TOKEN IS NEEDED HERE (A11-831):
+# where `gh` has no login, the check reads those public rows without a credential, so none can expire on this host.
+# Installed from GitHub's own published apt repository, which is newer than the `gh` package Debian ships.
 if command -v gh >/dev/null; then
   ok "gh already present ($(gh --version | head -1))"
 else
@@ -267,20 +265,6 @@ else
   $SUDO apt-get update -qq
   $SUDO apt-get install -y -qq gh >/dev/null
   ok "gh installed ($(gh --version | head -1))"
-fi
-
-# #1875: gh on its own is not enough -- it refuses to run unauthenticated, so the fleet-hold check still
-# fails closed. `ceo`'s ruling on that row: a fine-grained PAT minted by `a11ign-ai-workers`, public
-# repositories read-only, NO permissions, 90-day expiry, in this file as root:root 0600 and never in git.
-# `fleet-playbook.mjs` reads it into GH_TOKEN. Minting it needs a human logged in to that account on the
-# web, so this step REPORTS rather than creates: a missing or loose file is a warning, never a guess.
-GH_TOKEN_FILE="$HOME/.config/a11y-witness/gh-token"
-if [ ! -s "$GH_TOKEN_FILE" ]; then
-  warn "no GitHub token at $GH_TOKEN_FILE -- fleet:deploy/fleet:provision will refuse until one is written (#1875)"
-elif [ "$(stat -c '%a' "$GH_TOKEN_FILE")" != "600" ]; then
-  warn "$GH_TOKEN_FILE is mode $(stat -c '%a' "$GH_TOKEN_FILE"), not 600 -- chmod 600 it"
-else
-  ok "GitHub token present at $GH_TOKEN_FILE (mode 600)"
 fi
 
 # The fleet's SSH key lives HERE, not on somebody's laptop. That is the whole point of moving the
