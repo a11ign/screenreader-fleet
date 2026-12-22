@@ -172,15 +172,20 @@ new_tree() {
   printf '%s\n' "$tree"
 }
 
+# The exclude is local and never committed: without it the core's checkout reads dirty and lab jobs stop pulling.
+# Asked on every run, laid again or not, so an entry that was lost comes back.
+exclude_from_status() { # exclude_from_status <dir>
+  mkdir -p "$REPO_PATH/.git/info"
+  grep -qxF "/$1/" "$REPO_PATH/.git/info/exclude" 2>/dev/null || printf '/%s/\n' "$1" >> "$REPO_PATH/.git/info/exclude"
+}
+
 # Swaps a complete staged tree in. The old one is MOVED out, never removed in place, so an interrupted run never
 # leaves half a layer without its `.layer-ref`.
-# The exclude is local and never committed: without it the core's checkout reads dirty and lab jobs stop pulling.
 put_in_place() { # put_in_place <staged> <dir> <ref>
   printf '%s\n' "$3" > "$1/.layer-ref"
-  mkdir -p "$(dirname "$REPO_PATH/$2")" "$REPO_PATH/.git/info"
+  mkdir -p "$(dirname "$REPO_PATH/$2")"
   if [ -e "$REPO_PATH/$2" ]; then mv "$REPO_PATH/$2" "$(mktemp -d "$LAY_TMP/old.XXXXXX")/"; fi
   mv "$1" "$REPO_PATH/$2"
-  grep -qxF "/$2/" "$REPO_PATH/.git/info/exclude" 2>/dev/null || printf '/%s/\n' "$2" >> "$REPO_PATH/.git/info/exclude"
   ok "laid $2 at $3"
 }
 
@@ -188,6 +193,7 @@ lay_release() { # lay_release <dir> <remote> <tag> <part>...
   local dir="$1" remote="$2" tag="$3" part clone staged
   shift 3
   refuse_unless_replaceable "$REPO_PATH/$dir"
+  exclude_from_status "$dir"
   if is_laid "$REPO_PATH/$dir" "$tag" "$@"; then ok "$dir already laid at $tag"; return; fi
   clone="$(mktemp -d "$LAY_TMP/clone.XXXXXX")"
   staged="$(new_tree)"
@@ -205,6 +211,7 @@ lay_control() {
   local parts=(src ansible deploy-pins.json layers.json)
   commit="$(git -C "$CONTROL_PATH" rev-parse HEAD)"
   refuse_unless_replaceable "$REPO_PATH/$dir"
+  exclude_from_status "$dir"
   if is_laid "$REPO_PATH/$dir" "$commit" "${parts[@]}"; then ok "$dir already laid at $commit"; return; fi
   staged="$(new_tree)"
   git -C "$CONTROL_PATH" archive "$commit" -- "${parts[@]}" | tar -x -C "$staged"

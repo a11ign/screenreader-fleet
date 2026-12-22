@@ -174,6 +174,14 @@ test("a re-run over a core checkout a lab job left detached leaves it where it i
   assert.equal(git(world, world.repo, "rev-parse", "HEAD"), head);
 });
 
+test("a second run restores a lost exclude entry, so the core's checkout stays clean", () => {
+  const world = makeWorld();
+  succeed(world);
+  rmSync(join(world.repo, ".git/info/exclude"));
+  succeed(world);
+  assert.equal(git(world, world.repo, "status", "--porcelain", "--untracked-files=all"), "");
+});
+
 test("a moved pin replaces the laid tree", () => {
   const world = makeWorld();
   succeed(world);
