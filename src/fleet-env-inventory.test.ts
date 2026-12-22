@@ -13,7 +13,8 @@ import { join } from "node:path";
 
 import {
   workersFromInventory, portFromGroupVars, DEFAULT_WORKER_PORT, configuredWorkers, namedInventoryWorkers,
-  fleetEnvOutput, hostsOutOfCaptureSet } from "./fleet-env.ts";
+  fleetEnvOutput, hostsOutOfCaptureSet,
+  workerNamesFromInventory } from "./fleet-env.ts";
 
 test("hosts become worker URLs on the declared port", () => {
   const workers = workersFromInventory([
@@ -337,4 +338,111 @@ test("excluding EVERY host is refused, because an empty A11Y_WORKERS means 'find
   ].join("\n");
   assert.throws(() => fleetEnvOutput(all), /capture set is empty/);
   assert.equal(fleetEnvOutput(all, { mode: "list" }).stdout, "http://192.0.2.1:8765\n");
+});
+
+// A PARKED BOX (A11-825). `park.yml` writes the mark between two comment lines, directly under the host's name
+// and above `ansible_host` (A11-856).
+const MARK = 'a11y_parked: "2026-12-22: no answer to Wake on LAN, needs a physical check"';
+
+const parkedHost = (name: string, address: string, ...vars: string[]) => [
+  `        ${name}:`,
+  "          # BEGIN parked (ansible/park.yml)", `          ${MARK}`, "          # END parked (ansible/park.yml)",
+  `          ansible_host: ${address}`, ...vars,
+];
+
+const fleet = (...hosts: string[]) => ["all:", "  children:", "    a11y_workers:", "      hosts:", ...hosts].join("\n");
+
+const WITH_A_PARKED_HOST = fleet(
+  "        a11y-worker-1:", "          ansible_host: 192.0.2.1",
+  ...parkedHost("a11y-worker-2", "192.0.2.2"),
+  "        a11y-worker-3:", "          ansible_host: 192.0.2.3", `          ${MARK} # seen by hand`,
+  "        a11y-worker-4:", "          ansible_host: 192.0.2.4");
+
+const URLS = [1, 2, 3, 4].map((n) => `http://192.0.2.${n}:8765`);
+
+test("a parked host is out of the capture set and still in the whole fleet, mark above or below the address", () => {
+  assert.equal(fleetEnvOutput(WITH_A_PARKED_HOST).stdout, `export A11Y_WORKERS='${URLS[0]},${URLS[3]}'\n`);
+  assert.deepEqual(workersFromInventory(WITH_A_PARKED_HOST, { scope: "capture" }), [URLS[0], URLS[3]]);
+  assert.deepEqual(workersFromInventory(WITH_A_PARKED_HOST), URLS);
+  assert.equal(fleetEnvOutput(WITH_A_PARKED_HOST, { mode: "list" }).stdout, `${URLS.join("\n")}\n`);
+});
+
+test("each parked host is named on stderr with its URL, date and reason, and no kept host is", () => {
+  const line = (n: number) => `fleet:env: a11y-worker-${n} (http://192.0.2.${n}:8765) is NOT in A11Y_WORKERS -- `
+    + "it is parked since 2026-12-22: no answer to Wake on LAN, needs a physical check. "
+    + "It is still enrolled: `--list`, `doctor` and `fleet:status` name it.\n";
+  const { stdout, stderr } = fleetEnvOutput(WITH_A_PARKED_HOST);
+  assert.equal(stderr, line(2) + line(3));
+  assert.doesNotMatch(stdout, /192\.0\.2\.[23]/);
+  const mark = { since: "2026-12-22", reason: "no answer to Wake on LAN, needs a physical check" };
+  assert.deepEqual(hostsOutOfCaptureSet(WITH_A_PARKED_HOST), [
+    { name: "a11y-worker-2", url: URLS[1], parked: mark },
+    { name: "a11y-worker-3", url: URLS[2], parked: mark },
+  ]);
+});
+
+test("a parked box keeps its own inventory name", () => {
+  assert.equal(workerNamesFromInventory(WITH_A_PARKED_HOST)[URLS[1]], "a11y-worker-2");
+});
+
+test("a host both parked and a11y_capture: false is read and named once, as parked", () => {
+  const inventory = fleet(
+    "        a11y-worker-1:", "          ansible_host: 192.0.2.1",
+    ...parkedHost("a11y-worker-2", "192.0.2.2", "          a11y_capture: false"));
+  const { stdout, stderr } = fleetEnvOutput(inventory);
+  assert.equal(stdout, `export A11Y_WORKERS='${URLS[0]}'\n`);
+  assert.equal(stderr.match(/a11y-worker-2/g)?.length, 1);
+  assert.match(stderr, /it is parked since 2026-12-22/);
+  assert.doesNotMatch(stderr, /a11y_capture/);
+});
+
+test("a mark this reader cannot honour is an ERROR naming the line", () => {
+  const under = (line: string) => fleet("        a11y-worker-1:", "          ansible_host: 192.0.2.1", `          ${line}`);
+  for (const bad of ["a11y_parked: true", "a11y_parked:", 'a11y_parked: "no answer"', 'a11y_parked: "2026-12-22: "',
+    "a11y_parked: 2026-12-22: no answer", "a11y_parked: '2026-12-22: no answer'"]) {
+    assert.throws(() => workersFromInventory(under(bad)),
+      /inventory\.yml:7 [\s\S]*a11y_parked of a11y-worker-1 must be "<YYYY-MM-DD>: <reason>" in double quotes/, bad);
+  }
+});
+
+test("a mark on the group, or on a host of another group, is refused", () => {
+  const onGroup = ["all:", "  children:", "    a11y_workers:", `      ${MARK}`, "      hosts:",
+    "        a11y-worker-1:", "          ansible_host: 192.0.2.1"].join("\n");
+  assert.throws(() => workersFromInventory(onGroup), /inventory\.yml:4 declares a11y_parked on .* not a host in a11y_workers/);
+  const elsewhere = [fleet("        a11y-worker-1:", "          ansible_host: 192.0.2.1"),
+    "    a11y_lab:", "      hosts:", ...parkedHost("a11y-lab", "192.0.2.9")].join("\n");
+  assert.throws(() => workersFromInventory(elsewhere), /declares a11y_parked on `a11y-lab`/);
+});
+
+test("an inventory whose only hosts are parked or not capturing is refused, naming both keys", () => {
+  const onlyParked = fleet(...parkedHost("a11y-worker-1", "192.0.2.1"),
+    "        a11y-worker-2:", "          ansible_host: 192.0.2.2", "          a11y_capture: false");
+  assert.throws(() => fleetEnvOutput(onlyParked),
+    { message: "every host under a11y_workers.hosts declares a11y_capture: false or a11y_parked, so the capture set is empty." });
+  const onlyCold = fleet("        a11y-worker-1:", "          ansible_host: 192.0.2.1", "          a11y_capture: false");
+  assert.throws(() => fleetEnvOutput(onlyCold),
+    { message: "every host under a11y_workers.hosts declares a11y_capture: false, so the capture set is empty." });
+});
+
+test("a key that carries only an anchor, a tag or a comment still opens its block", () => {
+  const inventory = ["all: # the estate", "  children: &groups", "    a11y_workers: !!map", "      hosts: &boxes # ten",
+    "        a11y-worker-1: # by the door", "          ansible_host: 192.0.2.1"].join("\n");
+  assert.deepEqual(workerNamesFromInventory(inventory), { [URLS[0]]: "a11y-worker-1" });
+});
+
+test("a quoted, numeric or colon-carrying host key names its own host and keeps its own flags", () => {
+  for (const [key, name] of [['"a11y-worker-2"', "a11y-worker-2"], ["'a11y-worker-2'", "a11y-worker-2"],
+    ["192.0.2.2", "192.0.2.2"], ["box-b.lan:22", "box-b.lan:22"]]) {
+    const inventory = fleet("        a11y-worker-1:", "          ansible_host: 192.0.2.1", "          a11y_capture: false",
+      `        ${key}:`, "          ansible_host: 192.0.2.2");
+    assert.equal(workerNamesFromInventory(inventory)[URLS[1]], name, key);
+    assert.deepEqual(workersFromInventory(inventory, { scope: "capture" }), [URLS[1]], key);
+  }
+});
+
+test("a park reason may mention another key, as control's reader allows", () => {
+  const inventory = fleet("        a11y-worker-1:", "          ansible_host: 192.0.2.1",
+    "        a11y-worker-2:", "          ansible_host: 192.0.2.2",
+    '          a11y_parked: "2026-12-22: had a11y_capture: false and ansible_host: wrong"');
+  assert.match(fleetEnvOutput(inventory).stderr, /parked since 2026-12-22: had a11y_capture: false and ansible_host: wrong\./);
 });
