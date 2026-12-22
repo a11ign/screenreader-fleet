@@ -20,7 +20,7 @@ const REAL_TOOLS = ["awk", "cat", "chmod", "grep", "head", "mkdir", "sort"];
 // A `gh` that is installed and was never logged in: every command but `--version` exits 4, as the real one does.
 const GH = '[ "$1" = --version ] && { echo "gh version 2.0.0"; exit 0; }; exit 4';
 
-type Host = { ghInstalled: boolean };
+type Host = { ghInstalled: boolean; requirements?: boolean };
 
 function between(start: string, end: string): string {
   const from = BOOTSTRAP.indexOf(start);
@@ -39,10 +39,10 @@ function realTool(name: string): string {
   return found;
 }
 
-/** The checkout and fleet key step 4 looks for, so it has nothing of its own to warn about. */
-function layFiles({ home, repo }: { home: string; repo: string }): void {
-  mkdirSync(join(repo, "packages/control/ansible"), { recursive: true });
-  writeFileSync(join(repo, "packages/control/ansible/requirements.yml"), "");
+/** Control's checkout and the fleet key step 4 looks for, so it has nothing of its own to warn about. */
+function layFiles({ home, control, requirements = true }: { home: string; control: string; requirements?: boolean }): void {
+  mkdirSync(join(control, "ansible"), { recursive: true });
+  if (requirements) writeFileSync(join(control, "ansible/requirements.yml"), "");
   mkdirSync(join(home, ".ssh"), { recursive: true });
   writeFileSync(join(home, ".ssh/a11y-witness_ed25519"), "");
   writeFileSync(join(home, ".ssh/a11y-witness_ed25519.pub"), "ssh-ed25519 STAND-IN\n");
@@ -72,8 +72,8 @@ function runStepFour(host: Host): { output: string; sudo: string } {
   const root = mkdtempSync(join(tmpdir(), "bootstrap-step-4-"));
   try {
     const home = join(root, "home");
-    const repo = join(root, "repo");
-    layFiles({ home, repo });
+    const control = join(root, "control");
+    layFiles({ home, control, requirements: host.requirements });
     const { bin, sudoLog } = layCommands(root, host);
     const script = [
       "set -euo pipefail",
@@ -81,7 +81,7 @@ function runStepFour(host: Host): { output: string; sudo: string } {
       "is_control() { true; }",
       between("step 4 ", "step 5 "),
     ].join("\n");
-    const env = { PATH: bin, HOME: home, REPO_PATH: repo, SUDO: "record-only" };
+    const env = { PATH: bin, HOME: home, CONTROL_PATH: control, SUDO: "record-only" };
     const output = execFileSync(realTool("bash"), ["-c", script], { encoding: "utf8", env });
     return { output, sudo: readFileSync(sudoLog, "utf8") };
   } finally {
@@ -100,4 +100,12 @@ test("the control-plane bootstrap installs gh where it is missing, and asks for 
   assert.match(sudo, /apt-get install -y -qq gh$/m);
   assert.match(output, /gh installed/);
   assert.doesNotMatch(output, /WARN/);
+});
+
+test("a control checkout with no requirements.yml stops the bootstrap, rather than finishing without collections", () => {
+  assert.throws(() => runStepFour({ ghInstalled: true, requirements: false }), (error: { status: number; stderr: string }) => {
+    assert.equal(error.status, 1);
+    assert.match(String(error.stderr), /control\/ansible\/requirements\.yml is missing/);
+    return true;
+  });
 });

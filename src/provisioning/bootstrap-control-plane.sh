@@ -28,13 +28,17 @@
 # no macOS-only command at all.
 #
 #   A11Y_REPO_URL     default the public GitHub repo
-#   A11Y_REPO_PATH    default ~/a11y-witness
+#   A11Y_REPO_PATH    default ~/a11y-witness -- the core's checkout, lab roles only
+#   A11Y_CONTROL_REPO_URL  default control's public GitHub repo
+#   A11Y_CONTROL_PATH      default ~/control, the checkout control's units and plays run from
 #   A11Y_WORKERS      comma-separated worker URLs, e.g. http://192.0.2.10:8765
 #   A11Y_CORPUS_URL   optional tar.gz of runs/ to seed the baseline corpus (69 MB at time of writing)
 set -euo pipefail
 
 REPO_URL="${A11Y_REPO_URL:-https://github.com/a11ign/a11ign.git}"
 REPO_PATH="${A11Y_REPO_PATH:-$HOME/a11y-witness}"
+CONTROL_REPO_URL="${A11Y_CONTROL_REPO_URL:-https://github.com/a11ign/control.git}"
+CONTROL_PATH="${A11Y_CONTROL_PATH:-$HOME/control}"
 
 # WHICH HALF OF THE CONTROL PLANE IS THIS?  (A11Y_ROLE=control|lab, default both)
 #
@@ -98,50 +102,142 @@ fi
 command -v git >/dev/null || { $SUDO apt-get install -y -qq git >/dev/null; }
 ok "git $(git --version | awk '{print $3}')"
 
-step 3 'Repository'
-if [ -d "$REPO_PATH/.git" ]; then
-  git -C "$REPO_PATH" pull --ff-only
-  ok "pulled $REPO_PATH ($(git -C "$REPO_PATH" rev-parse --short HEAD))"
-else
-  git clone --quiet "$REPO_URL" "$REPO_PATH"
-  ok "cloned to $REPO_PATH ($(git -C "$REPO_PATH" rev-parse --short HEAD))"
-fi
-# A LAYER IN ITS OWN REPOSITORY IS A SECOND CHECKOUT BESIDE THE CORE'S (ADR 0039 item 6, row 6c, #3396). The core
-# checkout above is one repository; a layer that `packages/control/layers.json` gives a `remote` lives in another,
-# at its declared path inside this one, and the control plane and the lab both read it there. This clones it when
-# it is absent and FETCHES it when it is there, and nothing more: where it STANDS is the pair's second half, which
-# `fleet:deploy --layer-ref=` and a lab job's `layer_refs` set and read back, so a pull here would be a third
-# thing moving it. With no layer that declares a `remote` the loop below has nothing to do, which is today.
-#
-# It REFUSES to clone over a directory that is not a git checkout: the monorepo's own copy of the layer is one,
-# and a clone on top of it would be the core's tree answering for the layer. The path is excluded from the core's
-# `git status` (`.git/info/exclude`, which is local and never committed), because a nested clone is otherwise
-# `??` there, which reads as "somebody is working in the lab checkout" and stops every job from pulling.
-LAYER_ROWS="$(node -e '
-  const layers = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).layers;
-  for (const [name, l] of Object.entries(layers)) {
-    if (!l.remote) continue;
-    if (!/^[A-Za-z0-9._\/-]+$/.test(l.path) || l.path.includes("..")) { console.error(`layer ${name}: path ${l.path} is not a plain relative path`); process.exit(1); }
-    if (!/^https:\/\/[A-Za-z0-9._\/-]+\.git$/.test(l.remote)) { console.error(`layer ${name}: remote ${l.remote} is not an https .git URL`); process.exit(1); }
-    console.log([name, l.path, l.remote, l.branch || ""].join("\t"));
-  }' "$REPO_PATH/packages/control/layers.json")"
-while IFS=$'\t' read -r LAYER_NAME LAYER_DIR LAYER_REMOTE LAYER_BRANCH; do
-  [ -n "$LAYER_NAME" ] || continue
-  LAYER_PATH="$REPO_PATH/$LAYER_DIR"
-  if [ -d "$LAYER_PATH/.git" ]; then
-    git -C "$LAYER_PATH" fetch --quiet origin
-    ok "layer $LAYER_NAME fetched at $LAYER_DIR (on $(git -C "$LAYER_PATH" rev-parse --short HEAD); the pin moves it, not this)"
-  elif [ -e "$LAYER_PATH" ] && [ -n "$(ls -A "$LAYER_PATH" 2>/dev/null)" ]; then
-    echo "layer $LAYER_NAME is declared at $LAYER_DIR and $LAYER_PATH exists and is not a git checkout; refusing to clone over it." >&2
-    exit 1
+step 3 'Repositories'
+checkout() { # checkout <url> <path>
+  if [ -d "$2/.git" ] && ! git -C "$2" symbolic-ref --quiet HEAD >/dev/null; then
+    # A lab job checks out the commit it was asked for and leaves it there, with no branch to pull.
+    ok "$2 left on its detached commit ($(git -C "$2" rev-parse --short HEAD))"
+  elif [ -d "$2/.git" ]; then
+    git -C "$2" pull --ff-only
+    ok "pulled $2 ($(git -C "$2" rev-parse --short HEAD))"
   else
-    git clone --quiet ${LAYER_BRANCH:+--branch "$LAYER_BRANCH"} "$LAYER_REMOTE" "$LAYER_PATH"
-    ok "layer $LAYER_NAME cloned to $LAYER_DIR ($(git -C "$LAYER_PATH" rev-parse --short HEAD))"
+    git clone --quiet "$1" "$2"
+    ok "cloned to $2 ($(git -C "$2" rev-parse --short HEAD))"
   fi
-  mkdir -p "$REPO_PATH/.git/info"
-  grep -qxF "/$LAYER_DIR/" "$REPO_PATH/.git/info/exclude" 2>/dev/null || printf '/%s/\n' "$LAYER_DIR" >> "$REPO_PATH/.git/info/exclude"
-done <<< "$LAYER_ROWS"
-cd "$REPO_PATH"
+}
+
+# EVERY ROLE HOLDS CONTROL'S CHECKOUT (ADR 0045 cut 9 took control out of the core). The control host runs its
+# plays and units from it; the lab reads from it which releases to lay, and gets `packages/control` out of it.
+checkout "$CONTROL_REPO_URL" "$CONTROL_PATH"
+
+# THE LAB'S LAYERS ARE LAID, NOT CLONED: the source directories copied into the core's `packages/`, a `.layer-ref`
+# naming what they are, no `.git` and no `package.json`. It is the shape control's lab plays accept. A clone there
+# brings a `package.json` into the core's `packages/*` workspace, and the frozen install below then refuses.
+
+# One row per layer: name, path, remote, tag, and what of it is laid. `deploy-pins.json` alone names them.
+pin_rows() {
+  node -e '
+    const { layers, lab } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const name = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+    const refuse = (why) => { console.error(`deploy-pins.json: ${why}`); process.exit(1); };
+    const row = (layer, { path, remote, tag, parts }) => {
+      if (!String(path).split("/").every((s) => name.test(s))) refuse(`${layer}: path ${path} is not a plain relative path`);
+      if (!/^https:\/\/[A-Za-z0-9._\/-]+\.git$/.test(remote)) refuse(`${layer}: remote ${remote} is not an https .git URL`);
+      if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag)) refuse(`${layer}: tag ${tag} is not v<x.y.z>`);
+      if (!parts.length || !parts.every((p) => name.test(p))) refuse(`${layer}: ${JSON.stringify(parts)} are not plain names`);
+      console.log([layer, path, remote, tag, parts.join(" ")].join("\t"));
+    };
+    for (const [layer, pin] of Object.entries(layers)) row(layer, { ...pin, tag: `v${pin.version}`, parts: ["src"] });
+    row("lab", { ...lab, parts: lab.lays ?? ["src"] });
+  ' "$CONTROL_PATH/deploy-pins.json"
+}
+
+# THE SCRIPT DELETES ONLY WHAT IT LAID: a tree carrying `.layer-ref` is a copy. A clone, somebody's files, or an
+# operator's inventory inside a laid control is refused by name and left where it is.
+refuse_unless_replaceable() { # refuse_unless_replaceable <path>
+  local why="" file
+  if [ -e "$1/.git" ]; then
+    why='holds a .git, so it is a checkout and not a laid copy'
+  elif [ -e "$1" ] && [ ! -f "$1/.layer-ref" ] && { [ ! -d "$1" ] || [ -n "$(ls -A "$1")" ]; }; then
+    why='holds files and no .layer-ref, so this script did not lay them'
+  fi
+  for file in "$1/ansible/inventory.yml" "$1"/ansible/*.local.yml; do
+    [ ! -e "$file" ] || why="holds $file, which is an operator's own file"
+  done
+  [ -z "$why" ] || { echo "$1 $why; refusing to replace it. Move it away and run this again." >&2; exit 1; }
+}
+
+is_laid() { # is_laid <path> <ref> <part>...
+  local path="$1" ref="$2" part
+  shift 2
+  [ -f "$path/.layer-ref" ] && [ "$(cat "$path/.layer-ref")" = "$ref" ] || return 1
+  for part in "$@"; do [ -e "$path/$part" ] || return 1; done
+}
+
+# An empty directory to build a tree in. `mkdir`, not `mktemp`'s own, which only this user could read.
+new_tree() {
+  local tree
+  tree="$(mktemp -d "$LAY_TMP/staged.XXXXXX")/tree"
+  mkdir "$tree"
+  printf '%s\n' "$tree"
+}
+
+# Swaps a complete staged tree in. The old one is MOVED out, never removed in place, so an interrupted run never
+# leaves half a layer without its `.layer-ref`.
+# The exclude is local and never committed: without it the core's checkout reads dirty and lab jobs stop pulling.
+put_in_place() { # put_in_place <staged> <dir> <ref>
+  printf '%s\n' "$3" > "$1/.layer-ref"
+  mkdir -p "$(dirname "$REPO_PATH/$2")" "$REPO_PATH/.git/info"
+  if [ -e "$REPO_PATH/$2" ]; then mv "$REPO_PATH/$2" "$(mktemp -d "$LAY_TMP/old.XXXXXX")/"; fi
+  mv "$1" "$REPO_PATH/$2"
+  grep -qxF "/$2/" "$REPO_PATH/.git/info/exclude" 2>/dev/null || printf '/%s/\n' "$2" >> "$REPO_PATH/.git/info/exclude"
+  ok "laid $2 at $3"
+}
+
+lay_release() { # lay_release <dir> <remote> <tag> <part>...
+  local dir="$1" remote="$2" tag="$3" part clone staged
+  shift 3
+  refuse_unless_replaceable "$REPO_PATH/$dir"
+  if is_laid "$REPO_PATH/$dir" "$tag" "$@"; then ok "$dir already laid at $tag"; return; fi
+  clone="$(mktemp -d "$LAY_TMP/clone.XXXXXX")"
+  staged="$(new_tree)"
+  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" "$remote" "$clone"
+  for part in "$@"; do
+    [ -e "$clone/$part" ] || { echo "$remote at $tag has no $part; $REPO_PATH/$dir is left as it was." >&2; exit 1; }
+    cp -R "$clone/$part" "$staged/$part"
+  done
+  put_in_place "$staged" "$dir" "$tag"
+}
+
+# From control's COMMIT, not its working tree: an inventory the operator keeps in that checkout is not copied.
+lay_control() {
+  local dir=packages/control commit staged
+  local parts=(src ansible deploy-pins.json layers.json)
+  commit="$(git -C "$CONTROL_PATH" rev-parse HEAD)"
+  refuse_unless_replaceable "$REPO_PATH/$dir"
+  if is_laid "$REPO_PATH/$dir" "$commit" "${parts[@]}"; then ok "$dir already laid at $commit"; return; fi
+  staged="$(new_tree)"
+  git -C "$CONTROL_PATH" archive "$commit" -- "${parts[@]}" | tar -x -C "$staged"
+  put_in_place "$staged" "$dir" "$commit"
+}
+
+# THE CORPUS VOLUME. The document mounts it at /srv/a11y-runs, as control's lab variables expect, and `runs` in the
+# checkout is a link to it. A `runs` that is already there, whatever it is, is left alone.
+link_corpus_volume() {
+  if [ -d /srv/a11y-runs ] && [ ! -e "$REPO_PATH/runs" ] && [ ! -L "$REPO_PATH/runs" ]; then
+    ln -s /srv/a11y-runs "$REPO_PATH/runs"
+    ok "runs linked to the corpus volume at /srv/a11y-runs"
+  fi
+}
+
+if is_lab; then
+  # Read before anything else is cloned, so a bad pin stops the run here.
+  PIN_ROWS="$(pin_rows)"
+  checkout "$REPO_URL" "$REPO_PATH"
+  # Inside `.git`: on the same filesystem as the layers' paths, and never seen by `git status`.
+  LAY_TMP="$(mktemp -d "$REPO_PATH/.git/a11y-lay.XXXXXX")"
+  trap 'rm -rf "${LAY_TMP:?}"' EXIT
+  while IFS=$'\t' read -r _ LAYER_DIR LAYER_REMOTE LAYER_TAG LAYER_PARTS; do
+    read -ra PARTS <<< "$LAYER_PARTS"
+    lay_release "$LAYER_DIR" "$LAYER_REMOTE" "$LAYER_TAG" "${PARTS[@]}"
+  done <<< "$PIN_ROWS"
+  lay_control
+  rm -rf "${LAY_TMP:?}"
+  trap - EXIT
+  link_corpus_volume
+  cd "$REPO_PATH"
+fi
+
 if is_lab; then
   # #2890: `corepack pnpm install --frozen-lockfile`, the SAME spelling `roles/worker/tasks/nvda.yml` uses
   # (pinned by `provisioning-installs-with-pnpm.test.ts`). `packageManager` in package.json names the pnpm
@@ -185,9 +281,9 @@ if is_lab; then
       || warn 'could not fetch the encoder -- the local judge cannot score until it is present'
   fi
 else
-  # The control container deliberately has NO node_modules. deploy.yml computes codeVersion by importing
-  # code-version.mjs BY PATH -- it needs nothing but node stdlib, and verified identical to the workspace
-  # import. 100 MB of transitive dependencies next to the fleet's SSH key is the coupling ADR 0012 removes.
+  # The control container deliberately has NO core and no core dependencies: control's plays use the layers as
+  # published packages, and `ansible/control-host-install.yml` installs what control itself needs. 100 MB of
+  # transitive dependencies next to the fleet's SSH key is the coupling ADR 0012 removes.
   ok 'skipped (control role) -- no node_modules beside the fleet key'
 fi
 
@@ -241,13 +337,10 @@ fi
 # -p is load-bearing: ansible.cfg puts the repo's own collections path FIRST, so a bare install vendors
 # third-party collections into the git tree. Only a11y.worker belongs there.
 export PATH="$HOME/.local/bin:$PATH"
-if [ -f "$REPO_PATH/packages/control/ansible/requirements.yml" ]; then
-  ansible-galaxy collection install -r "$REPO_PATH/packages/control/ansible/requirements.yml" \
-    -p "$HOME/.ansible/collections" >/dev/null
-  ok 'collections installed (ansible.windows, community.windows, community.general)'
-else
-  warn 'requirements.yml not found -- is the checkout complete?'
-fi
+REQUIREMENTS="$CONTROL_PATH/ansible/requirements.yml"
+[ -f "$REQUIREMENTS" ] || { echo "$REQUIREMENTS is missing: without its collections no Windows play can run." >&2; exit 1; }
+ansible-galaxy collection install -r "$REQUIREMENTS" -p "$HOME/.ansible/collections" >/dev/null
+ok 'collections installed (ansible.windows, community.windows, community.general)'
 
 # #1870: control's fleet-hold check (`src/fleet-playbook.ts`) asks `gh` whether an open `fleet-gated` row carries an
 # unexpired `Fleet-hold-until:` before `fleet:deploy`/`fleet:provision` proceed. NO TOKEN IS NEEDED HERE (A11-831):
@@ -415,30 +508,40 @@ else
   warn 'could not determine this host LAN address; set DATASET_BASE_URL explicitly'
 fi
 
-cat <<EOF
+printf '\n--- Control plane ready ---\n'
 
---- Control plane ready ---
+if is_control; then
+  cat <<EOF
 
-  Find and adopt workers:
-    pnpm run fleet:discover                # scan, and reconcile against inventory.yml
-    \$EDITOR packages/control/ansible/inventory.yml     # ansible_host + mac per box
-    eval "\$(pnpm run --silent fleet:env)"  # A11Y_WORKERS, derived from that inventory
+  First, from your own checkout of a11ign/control (where your inventory.yml is):
+    pnpm run fleet:inventory-install       # the fleet definition, onto this host
+    pnpm run fleet:control-host-install    # pnpm and control's dependencies here
 
-  Build one (lay the install server, from a checkout of a11ign/control, with A11Y_PVE_KEY set):
+  Build a worker (lay the install server, with A11Y_PVE_KEY set), from $CONTROL_PATH:
     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/install-server.yml
 
-  Manage them (from packages/control/ansible):
+  Manage them (from $CONTROL_PATH/ansible):
     ansible-playbook provision-role.yml -l <host> --check --diff
     ansible-playbook deploy.yml
     ansible-playbook wake.yml / sleep.yml
+EOF
+fi
 
-  Capture:
-    pnpm run doctor
-    pnpm run fleet:status
-    pnpm run training:capture
+if is_lab; then
+  cat <<EOF
+
+  Run jobs on this lab, from control:
+    pnpm run lab:job
+
+  Check this host (from $REPO_PATH):
+    pnpm exec a11ign-doctor
+EOF
+fi
+
+cat <<EOF
 
 Nothing here depends on a Mac. Re-run this script any time; every step skips itself
-when it is already done, and the corpus and repo are updated in place.
+when it is already done, and the corpus and checkouts are updated in place.
 
 NOTE: this box must be on the SAME LAYER-2 SEGMENT as the workers. Wake-on-LAN magic
 packets are broadcast and do not route, so a NAT'd or separately-VLAN'd control plane
