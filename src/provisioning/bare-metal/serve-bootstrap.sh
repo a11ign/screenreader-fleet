@@ -12,8 +12,8 @@
 # The manifest is SYMLINKED into the served directory, not copied like the scripts below: it is the file an
 # upgrade edits, and a snapshot taken at start would hand the next box the version the fleet has just left.
 #
-# Run it on the machine whose address is in autounattend.xml — normally the iVentoy host, because the
-# box PXE-booted from there moments earlier and can certainly reach it.
+# Run it on the machine whose address is in autounattend.xml — the control plane, which holds this
+# script, the pins manifest and the fleet's public key.
 #
 # ## Why a fetch rather than files on the media
 #
@@ -31,16 +31,16 @@
 #
 # ## Run it by hand, or as a service
 #
-# This serves an SSH public key and two scripts to anyone on the LAN who asks. That is a small exposure and
-# a real one, so run by hand it should be Ctrl-C'd once the box is up.
+# This serves an SSH public key, two scripts and the pins manifest to anyone on the LAN who asks. That is a
+# small exposure and a real one, so run by hand it should be Ctrl-C'd once the box is up.
 #
-# It used to say it was "deliberately NOT a service", and the fleet outgrew that. Started by hand it is a
-# step somebody has to remember, and forgetting produces the worst failure this path has: Windows installs
-# fine, the fetches retry for ~15 minutes, and the box sits at a desktop with no worker on it — which reads
-# as a bad image. `a11y-bootstrap.service` beside this file runs it with Restart=always instead.
+# On the control plane it runs all the time, as `a11y-bootstrap.service`: forgetting to start it by hand
+# produces the worst failure this path has (Windows installs, the fetches give up, and the box sits at a
+# desktop with no worker on it, which reads as a bad image). `a11ign/control` owns that unit and lays it
+# with `ansible/install-server.yml`; there is no copy of it here.
 #
-# If you do run it as a service, note the staging below: the payload is snapshotted at START, so a restart
-# is what picks up a changed first-boot.cmd or bootstrap-windows-worker.ps1.
+# Note the staging below: the payload is snapshotted at START, so a restart is what picks up a changed
+# first-boot.cmd or bootstrap-windows-worker.ps1. The unit restarts every ten minutes for that reason.
 set -euo pipefail
 
 KEY="${1:-}"

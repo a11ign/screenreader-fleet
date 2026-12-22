@@ -61,7 +61,18 @@ Nothing can automate this: the box is off and has no OS to ask.
   while it is off.
 - Set it to network-boot.
 
-### 2. On the control plane, serve the payload
+### 2. On the control plane, the install server
+
+`a11y-bootstrap.service` serves the payload on port 8099. `a11ign/control` owns the unit and lays it; run this from a checkout of control
+when the server is not there yet or the unit has changed:
+
+```bash
+ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/install-server.yml
+```
+
+The unit runs `serve-bootstrap.sh` from its own checkout of this repository's `main` and restarts every ten minutes, so a merged change to
+`first-boot.cmd` or the bootstrap reaches the next box without anybody touching the server. On another control plane, or to try a change by
+hand, run the script yourself:
 
 ```bash
 ./serve-bootstrap.sh ~/.ssh/<fleet key filename>.pub ~/control/deploy-pins.json        # port 8099
@@ -73,15 +84,14 @@ served as a symlink, so a manifest edited by an upgrade run reaches the next box
 refuses a file that is not the fleet's manifest (no Edge or Node pin), and a bootstrap run by hand takes
 `A11Y_PINS_FILE`, or one `A11Y_*` override per value, instead.
 
-It refuses a private key, and it is not a service — Ctrl-C when the box is up.
+It refuses a private key. Run by hand, Ctrl-C it when the box is up.
 
 **The whole manifest is served, not only the Edge and Node entries** (it also names the layers' repositories and tags, the core commit and the
-Windows and NVDA pins). It holds no secret, and like the public key it is served to the LAN while this runs.
+Windows and NVDA pins). It holds no secret, and like the public key it is served to the LAN while the server runs.
 
 **Install media made before A11-205 must be refreshed.** The old `autounattend.xml` fetches three files and not `deploy-pins.json`, so a box
-installed from it stops in the bootstrap's Step 2 with "no pinned Node version". The same stop shows when the server was started before this
-change (it has no manifest to serve; the media tries 60 times, 5 seconds apart, and moves on). An `a11y-bootstrap.service` installed before
-this change must be replaced and restarted (see the unit's header).
+installed from it stops in the bootstrap's Step 2 with "no pinned Node version". The same stop shows when the server does not serve the
+manifest (the media tries 60 times, 5 seconds apart, and moves on); control's `src/install-server-drift.ts` says whether it does.
 
 ### 3. In iVentoy
 
@@ -131,8 +141,9 @@ is not worth it for three small files.
 ### 4. Then, entirely remotely
 
 ```bash
-npm run fleet:discover -- --enroll              # finds the box, reads its MAC from ARP, adds it
-cd ../../../ansible
+# from a checkout of a11ign/control
+pnpm run fleet:discover -- --enroll             # finds the box, reads its MAC from ARP, adds it
+cd ansible
 ansible a11y_workers -m ansible.windows.win_ping -l a11y-worker-N
 ansible-playbook provision-role.yml -l a11y-worker-N --check --diff
 ansible-playbook provision-role.yml -l a11y-worker-N
@@ -218,7 +229,7 @@ combination has been proven zero times on unsplit media, and the stick's has bee
 Swapping a proven combination for an untested one, in the one phase of the process with no remote
 diagnosis, is the wrong trade. Refresh when a fix applies to your media, or when you change the ISO.
 
-`serve-bootstrap.sh` must be RUNNING on the control plane while the box installs: the media fetches four
+The install server (step 2) must be RUNNING on the control plane while the box installs: the media fetches four
 files over HTTP and is not self-contained (see *Why the files are fetched rather than injected*).
 
 This section previously read "Untested end to end — this x64 adaptation has not been PXE-booted yet."
