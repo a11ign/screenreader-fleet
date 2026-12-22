@@ -26,8 +26,7 @@
 # ## The key is served, never committed
 #
 # A public key is not a secret, but it IS specific to whoever runs this fleet, and a checked-in one
-# grants access to anyone with the repo. It is passed in here and served for the few minutes an install
-# takes.
+# grants access to anyone with the repo. It is passed in here and served for as long as the server runs.
 #
 # ## Run it by hand, or as a service
 #

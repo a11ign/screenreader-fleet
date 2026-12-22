@@ -64,7 +64,8 @@ Nothing can automate this: the box is off and has no OS to ask.
 ### 2. On the control plane, the install server
 
 `a11y-bootstrap.service` serves the payload on port 8099. `a11ign/control` owns the unit and lays it; run this from a checkout of control
-when the server is not there yet or the unit has changed:
+when the server is not there yet or the unit has changed, with `A11Y_PVE_KEY`
+set to the control plane's key and an inventory that names it (`a11y_control`):
 
 ```bash
 ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/install-server.yml
@@ -72,7 +73,7 @@ ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/install-server.yml
 
 The unit runs `serve-bootstrap.sh` from its own checkout of this repository's `main` and restarts every ten minutes, so a merged change to
 `first-boot.cmd` or the bootstrap reaches the next box without anybody touching the server. On another control plane, or to try a change by
-hand, run the script yourself:
+hand, run the script yourself (where the unit is running it already holds port 8099, so stop the unit first and start it again afterwards):
 
 ```bash
 ./serve-bootstrap.sh ~/.ssh/<fleet key filename>.pub ~/control/deploy-pins.json        # port 8099

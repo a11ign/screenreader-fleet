@@ -1,6 +1,6 @@
 /**
- * The install server's unit is control's (A11-827). A second copy here went stale on the control plane: it was installed by hand, no play
- * shipped it, and a box installed from it stopped with "no pinned Node version".
+ * The install server's unit is control's (A11-827). A unit kept here was installed on the control plane by hand and no play shipped it, so it
+ * went stale there: a box installed from it would stop with "no pinned Node version".
  */
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";

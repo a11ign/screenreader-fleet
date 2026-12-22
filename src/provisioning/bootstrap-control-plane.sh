@@ -440,7 +440,7 @@ cat <<EOF
     \$EDITOR packages/control/ansible/inventory.yml     # ansible_host + mac per box
     eval "\$(pnpm run --silent fleet:env)"  # A11Y_WORKERS, derived from that inventory
 
-  Build one (lay the install server, from a checkout of a11ign/control):
+  Build one (lay the install server, from a checkout of a11ign/control, with A11Y_PVE_KEY set):
     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/install-server.yml
 
   Manage them (from packages/control/ansible):
