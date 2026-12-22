@@ -287,7 +287,7 @@ fi
 # control plane: a key on a Mac makes that Mac load-bearing again by a different route.
 #
 # Generated rather than copied, so this box is self-contained. The PUBLIC half is printed, because it
-# has to reach the workers -- serve-bootstrap.sh hands it to a PXE install, and ssh-key.yml installs it
+# has to reach the workers -- the install server hands it to a PXE install, and ssh-key.yml installs it
 # on a box that is already up.
 FLEET_KEY="$HOME/.ssh/a11y-witness_ed25519"
 if [ -f "$FLEET_KEY" ]; then
@@ -298,8 +298,8 @@ else
   ok "fleet key generated at $FLEET_KEY"
 fi
 echo
-echo "    The workers must trust this public key. Stage it into a PXE install with"
-echo "    serve-bootstrap.sh, or install it on a running box with ssh-key.yml:"
+echo "    The workers must trust this public key. A PXE install gets it from the install server"
+echo "    (control's ansible/install-server.yml); a box already up gets it from ssh-key.yml:"
 echo
 echo "      $(cat "$FLEET_KEY.pub")"
 echo
@@ -440,8 +440,8 @@ cat <<EOF
     \$EDITOR packages/control/ansible/inventory.yml     # ansible_host + mac per box
     eval "\$(pnpm run --silent fleet:env)"  # A11Y_WORKERS, derived from that inventory
 
-  Build one:
-    packages/worker-fleet/src/provisioning/bare-metal/serve-bootstrap.sh ~/.ssh/a11y-witness_ed25519.pub packages/control/deploy-pins.json
+  Build one (lay the install server, from a checkout of a11ign/control, with A11Y_PVE_KEY set):
+    ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/install-server.yml
 
   Manage them (from packages/control/ansible):
     ansible-playbook provision-role.yml -l <host> --check --diff
