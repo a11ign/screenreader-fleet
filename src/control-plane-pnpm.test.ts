@@ -83,8 +83,8 @@ test("as root, with no prefix, the pnpm command is enabled too", () => {
 test("a control host with no corepack is refused, told why, and nothing is enabled", () => {
   const run = runStepTwo({ role: "control", hasCorepack: false });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /corepack is not on PATH/);
-  assert.match(run.stderr, /24 LTS/);
+  assert.match(run.stderr, /has no corepack on PATH/);
+  assert.match(run.stderr, /installs Node 24/);
   assert.deepEqual(run.elevated, []);
 });
 
