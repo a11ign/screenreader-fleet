@@ -86,7 +86,7 @@ if [ -n "$SUDO" ]; then ok 'using sudo'; else ok 'running as root'; fi
 ok "role: $ROLE"
 
 
-step 2 'Node.js and git'
+step 2 'Node.js, git and pnpm'
 if command -v node >/dev/null && node -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)'; then
   ok "node already present ($(node --version))"
 else
@@ -101,6 +101,15 @@ else
 fi
 command -v git >/dev/null || { $SUDO apt-get install -y -qq git >/dev/null; }
 ok "git $(git --version | awk '{print $3}')"
+# EVERY ROLE NEEDS THE `pnpm` COMMAND (A11-899). The control role installs no dependencies here, but its plays install
+# control's layers with `pnpm` over SSH before the playbook that would enable it can start.
+command -v corepack >/dev/null || {
+  echo "corepack is not on PATH (Node 25+ no longer ships it). Use a Node that does (24 LTS), or install corepack from its own distribution" >&2
+  exit 1
+}
+# `corepack enable` writes beside node, which needs root where node came from a package.
+$SUDO corepack enable pnpm
+ok 'pnpm command enabled'
 
 step 3 'Repositories'
 checkout() { # checkout <url> <path>
@@ -250,10 +259,6 @@ if is_lab; then
   # (pinned by `provisioning-installs-with-pnpm.test.ts`). `packageManager` in package.json names the pnpm
   # version and `pnpm-lock.yaml` is the specification: a plain install here resolved versions the lockfile
   # never named, and a lab built that way captured evidence no other machine could reproduce.
-  command -v corepack >/dev/null || {
-    echo "corepack is not on PATH (Node 25+ no longer ships it). Use a Node that does (24 LTS), or install corepack from its own distribution" >&2
-    exit 1
-  }
   export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
   # ONE-TIME MIGRATION: a tree npm made carries `node_modules/.package-lock.json`, and pnpm installed over it
   # leaves every npm-hoisted package in place -- the hoisting that lets an undeclared import resolve.
@@ -262,9 +267,6 @@ if is_lab; then
     rm -rf "${REPO_PATH:?}/node_modules"
   fi
   corepack pnpm install --frozen-lockfile --silent
-  # The remedies this script prints below say `pnpm run ...`, so make `pnpm` a command an operator can type.
-  # `corepack enable` writes beside node, which needs root where node came from a package.
-  $SUDO corepack enable pnpm
   ok 'dependencies installed'
 
   # The LOCAL scorer is the default judge and the only one that ships (JUDGE_BACKEND defaults to
