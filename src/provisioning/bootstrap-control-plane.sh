@@ -86,7 +86,7 @@ if [ -n "$SUDO" ]; then ok 'using sudo'; else ok 'running as root'; fi
 ok "role: $ROLE"
 
 
-step 2 'Node.js and git'
+step 2 'Node.js, git and pnpm'
 node_is_recent() { node -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)'; }
 if command -v node >/dev/null && node_is_recent; then
   ok "node already present ($(node --version))"
@@ -118,6 +118,11 @@ command -v corepack >/dev/null || {
 }
 command -v git >/dev/null || { $SUDO apt-get install -y -qq git >/dev/null; }
 ok "git $(git --version | awk '{print $3}')"
+# EVERY ROLE NEEDS THE `pnpm` COMMAND (A11-899). The control role installs no dependencies here, but its plays install
+# control's layers with `pnpm` over SSH before the playbook that would enable it can start.
+# `corepack enable` writes beside node, which needs root where node came from a package.
+$SUDO corepack enable pnpm
+ok 'pnpm command enabled'
 
 step 3 'Repositories'
 checkout() { # checkout <url> <path>
@@ -275,9 +280,6 @@ if is_lab; then
     rm -rf "${REPO_PATH:?}/node_modules"
   fi
   corepack pnpm install --frozen-lockfile --silent
-  # The remedies this script prints below say `pnpm run ...`, so make `pnpm` a command an operator can type.
-  # `corepack enable` writes beside node, which needs root where node came from a package.
-  $SUDO corepack enable pnpm
   ok 'dependencies installed'
 
   # The LOCAL scorer is the default judge and the only one that ships (JUDGE_BACKEND defaults to
