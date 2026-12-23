@@ -87,18 +87,35 @@ ok "role: $ROLE"
 
 
 step 2 'Node.js and git'
-if command -v node >/dev/null && node -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)'; then
+node_is_recent() { node -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)'; }
+if command -v node >/dev/null && node_is_recent; then
   ok "node already present ($(node --version))"
 else
   # NodeSource rather than the distro package: Debian ships a node far older than this repo needs,
   # and a version skew here surfaces as syntax errors in the orchestrator rather than as a version
   # complaint.
+  #
+  # PINNED TO 24, the last major whose package has `corepack` (A11-898). Do not move this to `setup_lts.x`, which
+  # follows the newest LTS, or to 26 or later without first replacing every `corepack` call here and in control's plays.
   $SUDO apt-get update -qq
   $SUDO apt-get install -y -qq curl ca-certificates gnupg >/dev/null
-  curl -fsSL https://deb.nodesource.com/setup_lts.x | $SUDO_E bash - >/dev/null
+  curl -fsSL https://deb.nodesource.com/setup_24.x | $SUDO_E bash - >/dev/null
   $SUDO apt-get install -y -qq nodejs >/dev/null
+  # Bash remembers where it found the old node, and would run that one again.
+  hash -r
+  # An older node earlier on PATH than the package's would still be the one every later step runs.
+  node_is_recent || {
+    echo "node is still $(node --version) at $(command -v node) after installing Node 24. Remove that one and run this script again." >&2
+    exit 1
+  }
   ok "node installed ($(node --version))"
 fi
+# Every role, before anything is cloned: the lab installs its dependencies with corepack, and control's
+# `ansible/control-host-install.yml` calls it on the control host.
+command -v corepack >/dev/null || {
+  echo "node $(node --version) has no corepack on PATH (Node 25+ no longer ships it). Remove that Node (\`${SUDO:+$SUDO }apt-get remove nodejs\` if it came from a package) and run this script again, which installs Node 24. To keep it, install corepack from its own distribution." >&2
+  exit 1
+}
 command -v git >/dev/null || { $SUDO apt-get install -y -qq git >/dev/null; }
 ok "git $(git --version | awk '{print $3}')"
 
@@ -250,10 +267,6 @@ if is_lab; then
   # (pinned by `provisioning-installs-with-pnpm.test.ts`). `packageManager` in package.json names the pnpm
   # version and `pnpm-lock.yaml` is the specification: a plain install here resolved versions the lockfile
   # never named, and a lab built that way captured evidence no other machine could reproduce.
-  command -v corepack >/dev/null || {
-    echo "corepack is not on PATH (Node 25+ no longer ships it). Use a Node that does (24 LTS), or install corepack from its own distribution" >&2
-    exit 1
-  }
   export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
   # ONE-TIME MIGRATION: a tree npm made carries `node_modules/.package-lock.json`, and pnpm installed over it
   # leaves every npm-hoisted package in place -- the hoisting that lets an undeclared import resolve.
