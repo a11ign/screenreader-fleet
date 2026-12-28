@@ -51,8 +51,8 @@ import { request as httpsRequest } from "node:https";
  * How long a CLIENT should wait for a capture. One definition, because five had drifted.
  *
  * It must exceed the worker's own hard timeout (`CAPTURE_HARD_TIMEOUT_DEFAULT_MS`, 720 s since A11-1071,
- * 520 s before) or the client
- * gives up first, and a capture the worker would have completed is reported as a client failure. Five
+ * 520 s before) or the client gives up first, and a capture the worker would have completed is reported as a
+ * client failure. Five
  * clients sat at 300 s -- `compare-workers`, `bench-capture`, `evidence-check`, `repeat-capture` and
  * `capture-real-pages` -- against that 520 s. On the generated corpus nothing noticed, because a 1,338-byte
  * page finishes in seconds. On REAL pages it silently dropped whatever used its budget, biasing the
