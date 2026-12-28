@@ -4,7 +4,7 @@
  *
  * The worker has stored completed captures under a caller-chosen id since the `captureId` work landed:
  * `POST /capture {captureId}` then `GET /capture/<id>` returns the original response verbatim, so a lost
- * socket costs a round trip instead of 12-520 s of real screen-reader work. That is the idempotency-key
+ * socket costs a round trip instead of 12-720 s of real screen-reader work. That is the idempotency-key
  * shape, for the reason payment APIs use it.
  *
  * TEN CLIENTS POST TO `/capture`. ONE USED THE RECOVERY. This repo's most expensive recurring shape is a

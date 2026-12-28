@@ -1,7 +1,7 @@
 /**
  * DISPATCH, THEN POLL — capture-protocol-plan item A, and the path that ships.
  *
- * A capture is 12–520 s of work. The synchronous form held one connection open, SILENT, for all of it: the
+ * A capture is 12–720 s of work. The synchronous form held one connection open, SILENT, for all of it: the
  * worker writes status and body together at the end, so nothing crossed the wire in between and every NAT,
  * firewall and Wi-Fi power-save in the path read it as idle. Measured 2026-08-28 — 9 of 40 responses lost,
  * while the WORKERS reported 0 failures across 242 captures. The work completed every time; only the answer
@@ -73,7 +73,7 @@ test("A DROPPED POLL IS NOT A FAILED CAPTURE — nothing is riding on that socke
 
 test("A WORKER THAT FORGOT THE CAPTURE IS NOT ONE STILL RUNNING IT", async () => {
   // 202 and 404 are opposite instructions: wait, versus the work is gone and the case must be re-issued.
-  // Waiting out a 520 s budget for a capture nobody is running is the conflation this repo has paid for.
+  // Waiting out a 720 s budget for a capture nobody is running is the conflation this repo has paid for.
   const w = await worker((url, res) => {
     if (url === "/capture") return json(res, 202, { state: "running" });
     json(res, 404, { error: "unknown captureId" });

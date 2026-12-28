@@ -175,7 +175,7 @@ async function vitals(worker: string) {
  * Only when RUN, never on import.
  *
  * This drove REAL captures against two workers at module scope -- so importing it to check the file still
- * loads issued `runs * workers` captures, each up to 560 s, and wrote a report under `runs/worker-compare`.
+ * loads issued `runs * workers` captures, each up to `CAPTURE_CLIENT_TIMEOUT_MS`, and wrote a report under `runs/worker-compare`.
  * The usage guard moved in with it: a missing page argument is a mistake made by a CALLER, and there is no
  * caller when a file is merely imported.
  */
