@@ -25,6 +25,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { CAPTURE_CLIENT_TIMEOUT_MS } from "./worker-http.ts";
+
 const read = (file: string) => readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8");
 
 /**
@@ -93,4 +95,14 @@ test("the converted-function list names functions that exist, so the guard canno
   for (const [file, names] of Object.entries(CONVERTED_FUNCTIONS)) {
     for (const name of names) assert.ok(functionBody(read(file), name).length > 0, `${file} :: ${name}`);
   }
+});
+
+// A11-1071. The worker's numbers are written here, not imported: the pinned `@a11ign/screenreader-worker` is older
+// than the release that raised its hard timeout.
+const DESKTOP_PREPARE_MS = 60_000;
+const WORKER_HARD_TIMEOUT_MS = 720_000;
+
+test("the client outwaits the longest answer the worker may give: desktop preparation, then the hard timeout", () => {
+  assert.ok(CAPTURE_CLIENT_TIMEOUT_MS > DESKTOP_PREPARE_MS + WORKER_HARD_TIMEOUT_MS,
+    `${CAPTURE_CLIENT_TIMEOUT_MS} ms gives up on a capture the worker finishes`);
 });

@@ -50,7 +50,8 @@ import { request as httpsRequest } from "node:https";
 /**
  * How long a CLIENT should wait for a capture. One definition, because five had drifted.
  *
- * It must exceed the worker's own hard timeout (`CAPTURE_HARD_TIMEOUT_DEFAULT_MS`, 520 s) or the client
+ * It must exceed the worker's own hard timeout (`CAPTURE_HARD_TIMEOUT_DEFAULT_MS`, 720 s since A11-1071,
+ * 520 s before) or the client
  * gives up first, and a capture the worker would have completed is reported as a client failure. Five
  * clients sat at 300 s -- `compare-workers`, `bench-capture`, `evidence-check`, `repeat-capture` and
  * `capture-real-pages` -- against that 520 s. On the generated corpus nothing noticed, because a 1,338-byte
@@ -67,6 +68,10 @@ import { request as httpsRequest } from "node:https";
  * the original 560,000 kept above 520,000. `budget-ladder.test.ts` asserts the full sequence, not only the
  * capture attempt inside it.
  *
+ * 620,000 -> 820,000 (A11-1071): the worker's hard timeout rose to 720 s, so that a Tab walk of 150 stops fits
+ * after the capture's budget. With the 60 s of desktop preparation the longest answer is now 780 s, and the same
+ * 40 s margin stands above it.
+ *
  * Deliberately NOT imported from `@a11ign/screenreader-worker`: this package runs on macOS and Linux and must
  * not depend on a win32-only one. `budget-ladder.test.ts` enforces the relationship instead, over every
  * client it DISCOVERS rather than a list -- which is how the 300 s clients stayed invisible while a guard
@@ -75,7 +80,7 @@ import { request as httpsRequest } from "node:https";
  * `DATASET_CAPTURE_TIMEOUT_MS` still overrides it in the dataset runner, which is the only client that
  * wants a per-run ceiling.
  */
-export const CAPTURE_CLIENT_TIMEOUT_MS = 620_000;
+export const CAPTURE_CLIENT_TIMEOUT_MS = 820_000;
 
 /**
  * How long a capture's silent connection may idle before the OS proves it is still there.
