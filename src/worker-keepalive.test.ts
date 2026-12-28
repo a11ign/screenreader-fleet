@@ -2,7 +2,7 @@
  * A CAPTURE'S CONNECTION IS SILENT FOR ITS WHOLE DURATION, and silence is what gets a socket reaped.
  *
  * The worker writes status and body together at the END of a capture, so between the request and the
- * answer nothing crosses the wire for 12-520 s. To every NAT, firewall and Wi-Fi power-save in the path
+ * answer nothing crosses the wire for 12-720 s. To every NAT, firewall and Wi-Fi power-save in the path
  * that is an idle connection.
  *
  * MEASURED 2026-08-28, and the asymmetry is the diagnosis. Across 242 captures the WORKERS reported 1

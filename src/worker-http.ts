@@ -11,7 +11,7 @@
  *     global fetch  + AbortSignal.timeout(560s) : THREW — TypeError: fetch failed :: UND_ERR_HEADERS_TIMEOUT
  *     node:http request                         : SURVIVED — got 200
  *
- * That cap lands squarely inside this project's own budget ladder. `capture-pure.mjs` sets a 420 s sweep
+ * That cap lands squarely inside this project's own budget ladder. `capture-pure.mjs` set a 420 s sweep
  * budget inside a 520 s hard timeout, deliberately raised so that "a real page was sampled not validated",
  * and the three clients then declared 560 s, 560 s and 320 s. Every one of those numbers is above 300 s, so
  * the effective ceiling was undici's — not any constant in this repo.

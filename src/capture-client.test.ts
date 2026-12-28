@@ -55,7 +55,7 @@ test("a clean capture posts once and carries the caller's captureId", async () =
 });
 
 test("A DROPPED RESPONSE IS RECOVERED, NOT RE-CAPTURED — the whole point", async () => {
-  // The worker finishes the capture and then the socket dies. Re-capturing would pay 12-520 s again for
+  // The worker finishes the capture and then the socket dies. Re-capturing would pay 12-720 s again for
   // work that is already done and stored.
   let posts = 0;
   const w = await worker((url, res) => {
