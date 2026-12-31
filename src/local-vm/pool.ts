@@ -1,7 +1,7 @@
 /** The local UTM VMs leased together: which of them to run, starting them, and putting each one back. */
+import { hostAddressFor } from "../host-address.ts";
 import { availableHostMemoryMb, capacityReason, workersHostCanRun } from "../host-capacity.ts";
 import type { AfterRun, ChooseRunnableWorkersResult, PoolLease, VmStatus } from "../local-vm.types.ts";
-import { hostAddressFor } from "./guest-address.ts";
 import { warnUtmDeprecated } from "./utm-deprecated.ts";
 import { ctl, LIFECYCLE_TIMEOUT_MS, restoreAction, STATUS_TIMEOUT_MS } from "./worker-ctl.ts";
 

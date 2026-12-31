@@ -15,12 +15,13 @@
  * state this module reads). Nothing here knows about utmctl, bundles or bookmarks.
  */
 import { inventoryWorkerUrls } from "./fleet-env.ts";
+import { hostAddressFor } from "./host-address.ts";
 import type { AfterRun, LeaseRequest, LeaseWorkerDependencies, VmStatus, WorkerLease } from "./local-vm.types.ts";
-import { hostAddressFor } from "./local-vm/guest-address.ts";
 import { warnUtmDeprecated } from "./local-vm/utm-deprecated.ts";
 import { CTL, ctl, LIFECYCLE_TIMEOUT_MS, restoreAction, STATUS_TIMEOUT_MS } from "./local-vm/worker-ctl.ts";
 
-export { guestReachableUrl, hostAddressForWorker } from "./local-vm/guest-address.ts";
+export { hostAddressForWorker } from "./host-address.ts";
+export { guestReachableUrl } from "./local-vm/guest-address.ts";
 export { leaseWorkerPool } from "./local-vm/pool.ts";
 
 /** Where a hand-started worker on this machine has always lived. */
