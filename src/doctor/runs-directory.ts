@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { flagValue } from "../cli-flags.ts";
-import { isMonorepoRoot } from "./checkout.ts";
+import { isMonorepoRoot } from "../lib/monorepo-root.ts";
 
 /**
  * The `runs/` directory doctor reads the dataset from: the caller's `--runs-dir=`, else the monorepo's own `runs/`,

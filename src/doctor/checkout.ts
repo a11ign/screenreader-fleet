@@ -1,18 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 import type { CheckoutLayoutResult } from "../doctor.types.ts";
 import { sandboxGitEnv as sandboxGitEnvironment } from "../git-safe-env.ts";
+import { isMonorepoRoot } from "../lib/monorepo-root.ts";
 import { advise } from "./recorder.ts";
-
-/**
- * A checkout, not `node_modules`: the layout `../../../` from `src/` only means "the repo root" inside one.
- *
- * @param root the directory that would be the repo root
- */
-export const isMonorepoRoot = (root: string) =>
-  existsSync(resolve(root, "packages")) && existsSync(resolve(root, "package.json"));
 
 /**
  * The checkout root three checks read, or `null` from an installed package (a11ign/a11ign#3784).

@@ -1,13 +1,9 @@
 /** Where `worker:compare` writes its report. */
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { flagValue } from "../cli-flags.ts";
 import type { OutDirectoryForOptions } from "../compare-workers.types.ts";
-
-/** Whether `root` is a checkout, not `node_modules`: the layout `../../../` from the command only means "the repo root" inside one. */
-const isMonorepoRoot = (root: string) =>
-  existsSync(resolve(root, "packages")) && existsSync(resolve(root, "package.json"));
+import { isMonorepoRoot } from "../lib/monorepo-root.ts";
 
 /**
  * Where the report is written: under the caller's `--runs-dir=`, else the monorepo's own `runs/`, else a refusal naming
