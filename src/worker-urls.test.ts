@@ -1,5 +1,37 @@
-import { test } from "node:test";
+/**
+ * Which workers `worker:code` asks, and in what order of precedence.
+ *
+ * On "the INVENTORY beats the local pool — the local guests are deprecated":
+ * REVERSED 2026-08-29, and the old assertion is worth recording because it was correct when written. It read
+ * "the local pool beats the inventory, because a VM on this Mac is the one you are about to use" — true while
+ * the local UTM guests WERE the fleet. They were a testing arrangement and are deprecated; capture runs on the
+ * bare metal in `inventory.yml`, which ADR 0012 calls the single source of truth.
+ *
+ * Left as it was, this is the divergence measured the same day: `doctor` (named -> inventory) reported five
+ * bare-metal boxes while `worker:code` (named -> local -> inventory) reported a laptop VM, on the same machine
+ * at the same moment. A stale-code check that examines the wrong fleet is a false clean, which is the exact
+ * failure this command exists to prevent.
+ *
+ * On "with an inventory AND no local VM, the local pool is never even asked":
+ * Reading the local pool means shelling out to `utmctl`, which on a Mac with UTM closed reports a healthy VM's
+ * state as `unknown` and costs seconds. A deprecated path should not be on the fast path.
+ *
+ * On "with NO inventory the local pool still works, and says it is deprecated":
+ * A contributor with one Mac and no hardware is a supported setup — `docs/getting-started.md` builds exactly
+ * that. Deprecated means "not first", never "removed", and the source string must say so or an operator cannot
+ * tell which of the two they are looking at.
+ *
+ * On "with no env and no local VM it asks the INVENTORY, rather than reporting nothing to compare":
+ * The regression itself. `inventoryWorkerUrls` was already imported and already read to print the remedy, so
+ * the command could name five workers it should have checked while insisting it had none.
+ *
+ * On "every source names itself, so a reading is never ambiguous about what it examined":
+ * "all current" means nothing until you know whether it examined the fleet you are about to capture on or the
+ * empty pool on a laptop. An unnamed source is how `unchecked` comes to read as `clean`.
+ */
 import assert from "node:assert/strict";
+import { test } from "node:test";
+
 import { workerUrls } from "./check-worker-code.ts";
 
 /**
@@ -23,16 +55,6 @@ test("an explicitly named worker wins — naming one means you are managing it",
 });
 
 test("the INVENTORY beats the local pool — the local guests are deprecated", () => {
-  // REVERSED 2026-08-29, and the old assertion is worth recording because it was correct when written.
-  // It read "the local pool beats the inventory, because a VM on this Mac is the one you are about to
-  // use" — true while the local UTM guests WERE the fleet. They were a testing arrangement and are
-  // deprecated; capture runs on the bare metal in `inventory.yml`, which ADR 0012 calls the single source
-  // of truth.
-  //
-  // Left as it was, this is the divergence measured the same day: `doctor` (named -> inventory) reported
-  // five bare-metal boxes while `worker:code` (named -> local -> inventory) reported a laptop VM, on the
-  // same machine at the same moment. A stale-code check that examines the wrong fleet is a false clean,
-  // which is the exact failure this command exists to prevent.
   const { urls, source } = workerUrls({
     named: NONE, local: two("http://local:8765"), inventory: two("http://inv:8765"),
   });
@@ -41,25 +63,18 @@ test("the INVENTORY beats the local pool — the local guests are deprecated", (
 });
 
 test("with an inventory AND no local VM, the local pool is never even asked", () => {
-  // Reading it means shelling out to `utmctl`, which on a Mac with UTM closed reports a healthy VM's
-  // state as `unknown` and costs seconds. A deprecated path should not be on the fast path.
-  let asked = false;
-  workerUrls({ named: NONE, local: () => { asked = true; return []; }, inventory: two("http://inv:8765") });
-  assert.equal(asked, false, "the inventory answered, so the deprecated pool must not be consulted");
+  let isAsked = false;
+  workerUrls({ named: NONE, local: () => { isAsked = true; return []; }, inventory: two("http://inv:8765") });
+  assert.equal(isAsked, false, "the inventory answered, so the deprecated pool must not be consulted");
 });
 
 test("with NO inventory the local pool still works, and says it is deprecated", () => {
-  // A contributor with one Mac and no hardware is a supported setup — `docs/getting-started.md` builds
-  // exactly that. Deprecated means "not first", never "removed", and the source string must say so or an
-  // operator cannot tell which of the two they are looking at.
   const { urls, source } = workerUrls({ named: NONE, local: two("http://local:8765"), inventory: NONE });
   assert.deepEqual(urls, ["http://local:8765"]);
   assert.match(source, /DEPRECATED/);
 });
 
 test("with no env and no local VM it asks the INVENTORY, rather than reporting nothing to compare", () => {
-  // The regression itself. `inventoryWorkerUrls` was already imported and already read to print the
-  // remedy, so the command could name five workers it should have checked while insisting it had none.
   const { urls, source } = workerUrls({
     named: NONE, local: NONE, inventory: two("http://a:8765", "http://b:8765"),
   });
@@ -68,8 +83,6 @@ test("with no env and no local VM it asks the INVENTORY, rather than reporting n
 });
 
 test("every source names itself, so a reading is never ambiguous about what it examined", () => {
-  // "all current" means nothing until you know whether it examined the fleet you are about to capture on
-  // or the empty pool on a laptop. An unnamed source is how `unchecked` comes to read as `clean`.
   const sources = [
     workerUrls({ named: () => [{ name: "n", url: "u" }], local: NONE, inventory: NONE }).source,
     workerUrls({ named: NONE, local: two("u"), inventory: NONE }).source,

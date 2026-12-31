@@ -17,6 +17,8 @@
 import { execFileSync } from "node:child_process";
 import { totalmem } from "node:os";
 
+import type { CapacityReasonOptions,WorkersHostCanRunOptions } from "./host-capacity.types.ts";
+
 /**
  * What one worker VM costs the host.
  *
@@ -43,7 +45,7 @@ import { totalmem } from "node:os";
  * Deliberately the high end of the range. Under-committing costs a little parallelism; over-committing
  * costs correctness, because a swapped-out guest fails captures rather than merely slowing them.
  */
-const MEMORY_PER_WORKER_MB = 5_600;
+const MEMORY_PER_WORKER_MB = 5600;
 
 /**
  * What the host's own software needs, beyond the run.
@@ -62,7 +64,7 @@ const HOST_APPS_RESERVE_MB = 12_000;
  * resident during the measurements above. Taking the last of the available memory pushes the HOST into
  * swap, which slows every guest at once.
  */
-const HOST_HEADROOM_MB = 3_000;
+const HOST_HEADROOM_MB = 3000;
 
 /**
  * Available memory on macOS, in MB, or null if it cannot be read.
@@ -77,38 +79,25 @@ const HOST_HEADROOM_MB = 3_000;
  */
 export function availableHostMemoryMb() {
   if (process.platform !== "darwin") return null;
+  return readVmStat();
+}
+
+function readVmStat() {
   try {
-    const output = execFileSync("vm_stat", { encoding: "utf8", timeout: 5_000 });
-    const pageSize = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
-    if (!Number.isFinite(pageSize)) return null;
-    /** @param {string} label */
-    const pagesFor = (label: string) =>
-      Number(new RegExp(`Pages ${label}:\\s+(\\d+)`).exec(output)?.[1] ?? 0);
-    const pages = pagesFor("free") + pagesFor("inactive") + pagesFor("speculative") + pagesFor("purgeable");
-    return Math.round((pages * pageSize) / (1024 * 1024));
+    return availableMbIn(execFileSync("vm_stat", { encoding: "utf8", timeout: 5000 }));
   } catch {
     return null;
   }
 }
 
-/** Physical RAM in MB. Unlike `os.freemem()` this cannot lie — it is a property of the machine. */
-export function totalHostMemoryMb() {
-  return Math.round(totalmem() / (1024 * 1024));
-}
-
-/**
- * The most workers this machine can EVER hold, from physical RAM alone.
- *
- * This exists because the dynamic estimate below is computed from `vm_stat`, and `vm_stat` is
- * distorted by exactly the situation it needs to detect. Once guests are swapped out, their pages are
- * counted as compressed/inactive — which `availableHostMemoryMb` reports as *available* — so a host
- * three guests deep in swap advertised 13.7 GB free while two of the three could not answer an HTTP
- * health check within 75 seconds. Total RAM is immune to that feedback loop.
- *
- * @returns {number} workers, from physical memory
- */
-export function workerCeilingFromTotalRam(totalMb = totalHostMemoryMb()): number {
-  return Math.floor((totalMb - HOST_APPS_RESERVE_MB - HOST_HEADROOM_MB) / MEMORY_PER_WORKER_MB);
+/** The MB `vm_stat`'s `output` says can be handed out without swapping, or null when it has no page size. */
+function availableMbIn(output: string) {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
+  if (!Number.isFinite(pageSize)) return null;
+  const pagesFor = (label: string) =>
+    Number(new RegExp(String.raw`Pages ${label}:\s+(\d+)`).exec(output)?.[1] ?? 0);
+  const pages = pagesFor("free") + pagesFor("inactive") + pagesFor("speculative") + pagesFor("purgeable");
+  return Math.round((pages * pageSize) / (1024 * 1024));
 }
 
 /**
@@ -129,23 +118,50 @@ export function workerCeilingFromTotalRam(totalMb = totalHostMemoryMb()): number
  *
  * Never returns less than one: a run with no workers is a worse outcome than a slow one.
  *
- * @param {{ availableMb: number | null, alreadyRunning: number, totalMb?: number }} host
- * @returns {number}
+ * @param options what is known about the host
+ * @param options.availableMb memory free to hand out, or null when unreadable, which constrains nothing
+ * @param options.alreadyRunning how many guests are up
+ * @param [options.totalMb] the machine's physical RAM
+ * @returns
  */
-export function workersHostCanRun({ availableMb, alreadyRunning, totalMb = totalHostMemoryMb() }: { availableMb: number | null; alreadyRunning: number; totalMb?: number; }): number {
-  if (availableMb === null) return Number.POSITIVE_INFINITY; // unreadable: do not constrain the run
+export function workersHostCanRun({ availableMb, alreadyRunning, totalMb = totalHostMemoryMb() }: WorkersHostCanRunOptions): number {
+  if (availableMb === null) return Infinity;
   const spareMb = availableMb - HOST_HEADROOM_MB;
   const dynamic = alreadyRunning + Math.max(0, Math.floor(spareMb / MEMORY_PER_WORKER_MB));
   return Math.max(1, Math.min(dynamic, workerCeilingFromTotalRam(totalMb)));
 }
 
+/** Physical RAM in MB. Unlike `os.freemem()` this cannot lie — it is a property of the machine. */
+export function totalHostMemoryMb() {
+  return Math.round(totalmem() / (1024 * 1024));
+}
+
+/**
+ * The most workers this machine can EVER hold, from physical RAM alone.
+ *
+ * This exists because the dynamic estimate below is computed from `vm_stat`, and `vm_stat` is
+ * distorted by exactly the situation it needs to detect. Once guests are swapped out, their pages are
+ * counted as compressed/inactive — which `availableHostMemoryMb` reports as *available* — so a host
+ * three guests deep in swap advertised 13.7 GB free while two of the three could not answer an HTTP
+ * health check within 75 seconds. Total RAM is immune to that feedback loop.
+ *
+ * @param [totalMb] the machine's physical RAM
+ * @returns workers, from physical memory
+ */
+export function workerCeilingFromTotalRam(totalMb = totalHostMemoryMb()): number {
+  return Math.floor((totalMb - HOST_APPS_RESERVE_MB - HOST_HEADROOM_MB) / MEMORY_PER_WORKER_MB);
+}
+
 /**
  * Why the pool was capped, in words a human can act on. Null when nothing was held back.
  *
- * @param {{ limit: number, wanted: number, availableMb: number | null }} cap
- * @returns {string | null}
+ * @param options the cap and what led to it
+ * @param options.limit how many workers will be used
+ * @param options.wanted how many there are
+ * @param options.availableMb memory free to hand out, as measured
+ * @returns
  */
-export function capacityReason({ limit, wanted, availableMb }: { limit: number; wanted: number; availableMb: number | null; }): string | null {
+export function capacityReason({ limit, wanted, availableMb }: CapacityReasonOptions): string | null {
   if (!Number.isFinite(limit) || limit >= wanted) return null;
   return `host has ${totalHostMemoryMb()} MB of RAM and ~${availableMb} MB available, and each worker ` +
     `costs ~${MEMORY_PER_WORKER_MB} MB, so ${limit} of ${wanted} local workers will be used. ` +

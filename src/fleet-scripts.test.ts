@@ -1,4 +1,3 @@
-// Relocated from control/src/fleet-layer/fleet-scripts.test.ts by a11ign#5350 (the fleet-owned half).
 /**
  * Every fleet asset must be findable, and findable in exactly ONE way.
  *
@@ -13,12 +12,18 @@
  *
  * The related rule — that nothing spawns a sibling by a cwd-relative path — is checked repo-wide in the core's
  * `packages/lab/src/packaging/spawned-paths.test.ts`, because the split found three instances of it.
+ *
+ * Relocated from control/src/fleet-layer/fleet-scripts.test.ts by a11ign#5350 (the fleet-owned half).
+ *
+ * On "no module resolves a fleet asset for itself": the regression is a second definition, not a wrong one. A
+ * copy that agrees today is a copy that can stop agreeing. Any module needing an asset path asks
+ * `fleetScriptPaths()`.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { existsSync, readdirSync,readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { fleetScriptPaths } from "./fleet-scripts.ts";
 
@@ -34,9 +39,7 @@ test("every fleet asset path is absolute and exists", () => {
 });
 
 test("no module resolves a fleet asset for itself", () => {
-  // The regression is a second definition, not a wrong one: a copy that agrees today is a copy that can stop
-  // agreeing. Any module needing an asset path asks `fleetScriptPaths()`.
-  const offenders = readdirSync(here)
+  const offenders = readdirSync(here, { recursive: true, encoding: "utf8" })
     .filter((f) => (f.endsWith(".mjs") || f.endsWith(".ts")) && f !== "fleet-scripts.ts" && !f.endsWith(".test.ts"))
     .filter((f) => /new URL\(\s*["'][^"']*local-worker\//.test(readFileSync(join(here, f), "utf8")));
   assert.deepEqual(offenders, [],

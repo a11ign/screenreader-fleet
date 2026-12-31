@@ -1,9 +1,3 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import ts from "typescript";
-
-import { sourceFiles } from "./source-walk.ts";
-
 /**
  * A JSDoc BLOCK THAT IS NOT THE LAST ONE ABOVE A DECLARATION IS DISCARDED, SILENTLY (#244).
  *
@@ -36,50 +30,13 @@ import { sourceFiles } from "./source-walk.ts";
  * holds only tests here, so it contributes nothing**, which is a real limit — and it is the same population gap #240 exists to
  * close, so this guard grows when that one does rather than by a second list.
  */
+import assert from "node:assert/strict";
+import test from "node:test";
 
-/** A tag's parameter name, or `""` for `@returns` — enough to compare what a later block re-declares. */
-function tagIdentity(tag: ts.JSDocTag): string {
-  const name = (tag as ts.JSDocParameterTag).name;
-  return `${tag.tagName.escapedText}:${name && ts.isIdentifier(name) ? name.escapedText : ""}`;
-}
+import ts from "typescript";
 
-/** Every `@param`/`@returns` this block declares, as comparable identities. */
-function typeTagsOf(block: ts.JSDoc): string[] {
-  return (block.tags ?? [])
-    .filter((t) => t.tagName.escapedText === "param" || t.tagName.escapedText === "returns")
-    .map(tagIdentity);
-}
-
-type Orphan = { file: string; line: number; discarded: string[] };
-
-/**
- * Blocks whose type tags never reach the compiler: not the last block, and declaring something the last
- * block does not. A duplicate of the last block's tags loses nothing and is deliberately not reported —
- * reporting it would send a reader to reattach an annotation that is already correct one line down.
- */
-export function orphanedBlocks(file: string, source: string): Orphan[] {
-  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  const found: Orphan[] = [];
-  const visit = (node: ts.Node): void => {
-    const blocks = (node as unknown as { jsDoc?: ts.JSDoc[] }).jsDoc ?? [];
-    if (blocks.length > 1) {
-      const kept = new Set(typeTagsOf(blocks[blocks.length - 1]));
-      for (const block of blocks.slice(0, -1)) {
-        const discarded = typeTagsOf(block).filter((t) => !kept.has(t));
-        if (discarded.length > 0) {
-          found.push({
-            file,
-            line: parsed.getLineAndCharacterOfPosition(block.getStart(parsed)).line + 1,
-            discarded,
-          });
-        }
-      }
-    }
-    node.forEachChild(visit);
-  };
-  parsed.forEachChild(visit);
-  return found;
-}
+import type { Orphan, WithJsDocument } from "./jsdoc-attachment.test.types.ts";
+import { sourceFiles } from "./source-walk.ts";
 
 test("no JSDoc block declares types the compiler will discard", () => {
   const orphans = sourceFiles()
@@ -98,7 +55,7 @@ test("no JSDoc block declares types the compiler will discard", () => {
  * which 19 were classes it had no business flagging). So the detector is driven against the four shapes
  * that were MEASURED against `tsc` before it was written, and must agree with each.
  */
-test("the detector agrees with what tsc actually does, on all four measured shapes", () => {
+function agreesWithTsc() {
   const adjacent = `/**\n * @param {{a: string}} o\n */\nexport function f(o) { return o; }\n`;
   assert.deepEqual(orphanedBlocks("p.mjs", adjacent), [], "adjacent: the control, nothing is discarded");
 
@@ -120,4 +77,49 @@ test("the detector agrees with what tsc actually does, on all four measured shap
   assert.deepEqual(orphanedBlocks("p.mjs", duplicate), [],
     "a later block re-declaring the same tags loses nothing -- audit-size-sensitivity.mjs:99 is this "
     + "shape and wants DELETING, not reattaching, so flagging it would prescribe the wrong fix");
-});
+}
+
+/**
+ * Blocks whose type tags never reach the compiler: not the last block, and declaring something the last
+ * block does not. A duplicate of the last block's tags loses nothing and is deliberately not reported —
+ * reporting it would send a reader to reattach an annotation that is already correct one line down.
+ *
+ * @param file the path to report
+ * @param source the text of `file`
+ */
+export function orphanedBlocks(file: string, source: string): Orphan[] {
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const found: Orphan[] = [];
+  const visit = (node: ts.Node): void => {
+    found.push(...discardedAbove(node, parsed, file));
+    node.forEachChild(visit);
+  };
+  parsed.forEachChild(visit);
+  return found;
+}
+
+/** The orphans among the blocks above `node`, in the `parsed` tree of `file`. */
+function discardedAbove(node: ts.Node, parsed: ts.SourceFile, file: string): Orphan[] {
+  const blocks = (node as unknown as WithJsDocument).jsDoc ?? [];
+  const kept = new Set(blocks.slice(-1).flatMap(typeTagsOf));
+  return blocks.slice(0, -1).flatMap((block) => {
+    const discarded = typeTagsOf(block).filter((t) => !kept.has(t));
+    if (discarded.length === 0) return [];
+    return { file, line: parsed.getLineAndCharacterOfPosition(block.getStart(parsed)).line + 1, discarded };
+  });
+}
+
+/** Every `@param`/`@returns` that `block` declares, as comparable identities. */
+function typeTagsOf(block: ts.JSDoc): string[] {
+  return (block.tags ?? [])
+    .filter((t) => t.tagName.escapedText === "param" || t.tagName.escapedText === "returns")
+    .map(tagIdentity);
+}
+
+/** The parameter name of `tag`, or `""` for `@returns` — enough to compare what a later block re-declares. */
+function tagIdentity(tag: ts.JSDocTag): string {
+  const name = (tag as ts.JSDocParameterTag).name;
+  return `${tag.tagName.escapedText}:${name && ts.isIdentifier(name) ? name.escapedText : ""}`;
+}
+
+test("the detector agrees with what tsc actually does, on all four measured shapes", agreesWithTsc);

@@ -13,13 +13,13 @@
  * installed with a real registered VM), and a test suite should not have the side effect of launching a
  * GUI app or touching a real VM's state.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const SRC = fileURLToPath(new URL("./local-worker/", import.meta.url));
+const SRC = fileURLToPath(new URL("local-worker/", import.meta.url));
 const read = (name: string) => readFileSync(`${SRC}${name}`, "utf8");
 
 /** Every script #636 fences -- the population is the five that already carried a DEPRECATED notice. */
@@ -32,12 +32,14 @@ test("#636: the population is real, not an empty or misnamed discovery", () => {
   }
 });
 
-for (const script of FENCED_SCRIPTS) {
+for (const script of FENCED_SCRIPTS) testTheFenceOf(script);
+
+function testTheFenceOf(script: string) {
   test(`#636: ${script} REFUSES when A11Y_LOCAL_VM is unset, naming the fleet as the path that works -- `
     + "run for real, since this gate exits before touching utmctl or UTM either way", () => {
-    const env = { ...process.env };
-    delete env.A11Y_LOCAL_VM;
-    const result = spawnSync("bash", [`${SRC}${script}`], { env, encoding: "utf8", timeout: 10_000 });
+    const environment = { ...process.env };
+    delete environment.A11Y_LOCAL_VM;
+    const result = spawnSync("bash", [`${SRC}${script}`], { env: environment, encoding: "utf8", timeout: 10_000 });
     assert.equal(result.status, 1, `${script} must exit 1 when A11Y_LOCAL_VM is unset`);
     assert.match(result.stderr, /refusing:.*A11Y_LOCAL_VM=1/,
       `${script}'s refusal must say so and name the escape hatch`);
@@ -57,10 +59,10 @@ for (const script of FENCED_SCRIPTS) {
     + "structurally, not by running the open path for real: this repo's own dev machines have UTM "
     + "installed with a real registered VM, and a test suite must not have the side effect of launching "
     + "a GUI app or touching real VM state)", () => {
-    const src = read(script);
-    const gateIndex = src.indexOf('if [ "${A11Y_LOCAL_VM:-}" != "1" ]; then');
-    assert.ok(gateIndex >= 0, `${script} must carry the exact A11Y_LOCAL_VM=="1" gate`);
-    const afterGate = src.slice(gateIndex);
+    const source = read(script);
+    const gateIndex = source.indexOf('if [ "${A11Y_LOCAL_VM:-}" != "1" ]; then');
+    assert.ok(gateIndex !== -1, `${script} must carry the exact A11Y_LOCAL_VM=="1" gate`);
+    const afterGate = source.slice(gateIndex);
     assert.match(afterGate, /exit 1/, `${script}'s gate must actually exit, not just print`);
   });
 }

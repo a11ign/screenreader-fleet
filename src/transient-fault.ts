@@ -13,12 +13,16 @@
  *
  * `capture-decisions.mjs` re-exports `isTransient` from here so every existing lab-side importer is
  * unchanged.
+ *
+ * The fault codes are read BY CODE, from the module that defines them — architecture-audit.md §5, item 3 and
+ * item 4: "fault codes are copied as string literals... because no ./capture-faults subpath is exported".
+ * `capture-faults.mjs` has no imports of its own, so it was always safe to expose; the subpath just did not
+ * exist. Reading the actual codes here means a renamed fault cannot silently stop being recognised as
+ * recoverable.
  */
-// BY CODE, from the module that defines them — architecture-audit.md §5, item 3 and item 4: "fault codes
-// are copied as string literals... because no ./capture-faults subpath is exported". `capture-faults.mjs`
-// has no imports of its own, so it was always safe to expose; the subpath just did not exist. Reading the
-// actual codes here means a renamed fault cannot silently stop being recognised as recoverable.
 import { FAULT } from "@a11ign/screenreader-worker/capture-faults";
+
+import type { Failure } from "./transient-fault.types.ts";
 
 /**
  * Recoverable, or the end of this case?
@@ -69,18 +73,19 @@ const TRANSIENT_NETWORK_CODES = new Set([
 ]);
 
 /**
- * @param {unknown} error  anything a failed request threw — a node:http Error, an undici one, a string
- * @returns {boolean}
+ * Whether a failed request is worth trying again.
+ *
+ * The code is preferred. The regex is the fallback for older workers and for host-side failures (a dropped
+ * socket has no fault code), but a message is prose and prose gets reworded — see
+ * packages/nvda-worker/src/capture-faults.mjs for what that cost. A node:http error carries its code on the
+ * error itself; an undici one hides it on `cause`. Checking both means the classification does not depend on
+ * which client the caller happened to use.
+ *
+ * @param error  anything a failed request threw — a node:http Error, an undici one, a string
+ * @returns
  */
 export function isTransient(error: unknown): boolean {
-  const failure = error as { code?: string; cause?: { code?: string }; message?: string } | null | undefined;
-  // Prefer the code. The regex below is the fallback for older workers and for host-side failures
-  // (a dropped socket has no fault code), but a message is prose and prose gets reworded — see
-  // packages/nvda-worker/src/capture-faults.mjs for what that cost.
-  if (TRANSIENT_FAULTS.has(failure?.code ?? "")) return true;
-  if (TRANSIENT_NETWORK_CODES.has(failure?.code ?? "")) return true;
-  // A node:http error carries its code on the error itself; an undici one hides it on `cause`. Checking
-  // both means the classification does not depend on which client the caller happened to use.
-  if (TRANSIENT_NETWORK_CODES.has(failure?.cause?.code ?? "")) return true;
-  return TRANSIENT.test(String(failure?.message ?? error ?? ""));
+  const failure = (error ?? {}) as Failure;
+  if (TRANSIENT_FAULTS.has(failure.code ?? "") || TRANSIENT_NETWORK_CODES.has(failure.code ?? "") || TRANSIENT_NETWORK_CODES.has(failure.cause?.code ?? "")) return true;
+  return TRANSIENT.test(String(failure.message ?? error ?? ""));
 }

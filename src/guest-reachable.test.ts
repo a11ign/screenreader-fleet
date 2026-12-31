@@ -12,11 +12,26 @@
  *
  * These are pure string functions guarding an expensive, quiet failure, and nothing had tested them. Found by
  * measuring coverage properly: `local-vm.ts` is 208 lines that no test loaded.
+ *
+ * `hostAddressFor` scans the machine's REAL network interfaces for one on the guest's subnet, so whether a derivation is
+ * possible depends on whether a UTM bridge exists right now. Asserting a rewritten address unconditionally made the first
+ * test fail with the VM stopped — a test that passes only on a machine with the right interface up is not Repeatable, and
+ * would have failed in CI. So the property is asserted both ways: derive an address and it must be used; derive nothing
+ * and the URL must be left exactly alone.
+ *
+ * `localhost` and `127.0.0.1` mean the same wrong thing, so both must take the same branch, whichever it is on this
+ * machine; and the port always survives, which is what a run depends on. The rewrite runs per run, so it is idempotent: a
+ * second pass must not mangle an address. For a worker whose address we cannot reason about, silently returning a
+ * rewritten URL would be worse than leaving it — at least an unrewritten localhost fails visibly on the first page.
+ *
+ * `captureUrl` builds `${baseUrl}/${id}/${variant}.html`, so a trailing slash yields a double slash and a 404 on every page
+ * in the run. That test uses the EXPLICIT hostAddress so the rewrite definitely runs — with a derived address it could
+ * pass on a machine where nothing was rewritten at all, which is a check that examines nothing.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 
-import { guestReachableUrl, hostAddressForWorker, isAfterRun, DEFAULT_WORKER } from "./local-vm.js";
+import { DEFAULT_WORKER,guestReachableUrl, hostAddressForWorker, isAfterRun } from "./local-vm.js";
 
 /**
  * THE FIXTURE ADDRESSES, BUILT FROM OCTETS. #63's history purge replaced every RFC 1918 literal in the
@@ -24,14 +39,13 @@ import { guestReachableUrl, hostAddressForWorker, isAfterRun, DEFAULT_WORKER } f
  * tests about telling two workers apart started comparing a thing to itself. Built, they survive any
  * `--replace-text` pass -- and `tracked-source-leak-guard` refuses a written-out one in tracked source
  * anyway, so this is the shape that satisfies both.
+ *
+ * @param octets the four numbers of the address
  */
 const privateAddress = (...octets: number[]) => octets.join(".");
 const IP = {
   g1: privateAddress(192, 168, 64, 1),
   g4: privateAddress(192, 168, 64, 4),
-  g5: privateAddress(192, 168, 64, 5),
-  g6: privateAddress(192, 168, 64, 6),
-  h84: privateAddress(192, 168, 1, 84),
   lease: privateAddress(10, 1, 2, 3),
 };
 
@@ -40,11 +54,6 @@ const IP = {
 const lease = (worker: string, hostAddress?: string) =>
   ({ worker, hostAddress, release: async () => {} }) as unknown as Parameters<typeof guestReachableUrl>[1];
 
-// `hostAddressFor` scans the machine's REAL network interfaces for one on the guest's subnet, so whether a
-// derivation is possible depends on whether a UTM bridge exists right now. Asserting a rewritten address
-// unconditionally made this fail with the VM stopped — a test that passes only on a machine with the right
-// interface up is not Repeatable, and would have failed in CI. So the property is asserted both ways: derive an
-// address and it must be used; derive nothing and the URL must be left exactly alone.
 test("localhost is rewritten when a host address can be derived, and untouched when it cannot", () => {
   const worker = `http://${IP.g4}:8765`;
   const derived = hostAddressForWorker(worker);
@@ -60,31 +69,26 @@ test("localhost is rewritten when a host address can be derived, and untouched w
 });
 
 test("127.0.0.1 is treated as the same mistake as localhost", () => {
-  // Both must take the same branch, whichever it is on this machine: they mean the same wrong thing.
   const worker = `http://${IP.g4}:8765`;
   assert.equal(
     guestReachableUrl("http://127.0.0.1:5050", lease(worker)).replace("127.0.0.1", "localhost"),
     guestReachableUrl("http://localhost:5050", lease(worker)).replace("127.0.0.1", "localhost"),
   );
-  // And the port always survives, which is what a run depends on.
   assert.match(guestReachableUrl("http://127.0.0.1:5050", lease(worker)), /:5050$/);
 });
 
 test("an explicit hostAddress on the lease wins over deriving one", () => {
-  const rewritten = guestReachableUrl("http://localhost:5050", lease(`http://${IP.g4}:8765`, `${IP.lease}`));
+  const rewritten = guestReachableUrl("http://localhost:5050", lease(`http://${IP.g4}:8765`, IP.lease));
   assert.equal(rewritten, `http://${IP.lease}:5050`);
 });
 
 test("a worker named by hostname derives nothing, and the URL is left alone", () => {
-  // The regression this guards: silently returning a rewritten URL for a worker whose address we cannot reason
-  // about would be worse than leaving it — at least an unrewritten localhost fails visibly on the first page.
   assert.equal(hostAddressForWorker("http://build-agent-7:8765"), undefined);
   assert.equal(guestReachableUrl("http://localhost:5050", lease("http://build-agent-7:8765")),
     "http://localhost:5050");
 });
 
 test("a URL that is already host-reachable is returned untouched", () => {
-  // Idempotence matters: the rewrite runs per run, and a second pass must not mangle an address.
   const already = `http://${IP.g1}:5050`;
   assert.equal(guestReachableUrl(already, lease(`http://${IP.g4}:8765`)), already);
   const external = "https://www.washington.edu/accesscomputing/AU/before.html";
@@ -92,11 +96,7 @@ test("a URL that is already host-reachable is returned untouched", () => {
 });
 
 test("a trailing slash is not introduced, because the caller concatenates paths onto this", () => {
-  // `captureUrl` builds `${baseUrl}/${id}/${variant}.html`, so a trailing slash yields a double slash and a 404
-  // on every page in the run.
-  // Uses the EXPLICIT hostAddress so the rewrite definitely runs — with a derived address this assertion could
-  // pass on a machine where nothing was rewritten at all, which is a check that examines nothing.
-  const rewritten = guestReachableUrl("http://localhost:5050", lease(`http://${IP.g4}:8765`, `${IP.lease}`));
+  const rewritten = guestReachableUrl("http://localhost:5050", lease(`http://${IP.g4}:8765`, IP.lease));
   assert.equal(rewritten, `http://${IP.lease}:5050`);
   assert.doesNotMatch(rewritten, /\/$/, `${rewritten} would produce a double slash and 404 every page`);
 });
@@ -104,7 +104,6 @@ test("a trailing slash is not introduced, because the caller concatenates paths 
 test("a malformed worker URL is refused rather than throwing mid-run", () => {
   assert.equal(hostAddressForWorker("not a url"), undefined);
   assert.equal(hostAddressForWorker(""), undefined);
-  // And the rewrite survives it, because throwing here would abandon a run that could still proceed.
   assert.equal(guestReachableUrl("http://localhost:5050", lease("not a url")), "http://localhost:5050");
 });
 
@@ -114,7 +113,6 @@ test("isAfterRun accepts exactly the four documented values", () => {
 });
 
 test("DEFAULT_WORKER is a usable URL", () => {
-  // It is the fallback a run uses when nothing is configured, so a malformed value here fails every capture.
   assert.doesNotThrow(() => new URL(DEFAULT_WORKER));
   assert.match(DEFAULT_WORKER, /^https?:\/\//);
 });

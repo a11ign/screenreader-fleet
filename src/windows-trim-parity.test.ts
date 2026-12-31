@@ -18,23 +18,26 @@
  * to `windows-trim.mjs` (the side documented as authoritative) rather than removing it from the PowerShell
  * copy, since a keep-pattern only ever makes removal MORE conservative.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { REMOVABLE_APPX, KEEP_PATTERNS } from "@a11ign/screenreader-worker/windows-trim";
+
+import { KEEP_PATTERNS,REMOVABLE_APPX } from "@a11ign/screenreader-worker/windows-trim";
+
+import { compareCodeUnits } from "./lib/compare-code-units.ts";
 
 const PS1 = fileURLToPath(
-  new URL("./provisioning/build-lean-worker-image.ps1", import.meta.url));
+  new URL("provisioning/build-lean-worker-image.ps1", import.meta.url));
 const ps1Text = readFileSync(PS1, "utf8");
 
-/** Pull a PowerShell `$Name = @( 'a', 'b', ... )` array's string literals out, in order. */
-function ps1Array(varName: string): string[] {
-  const re = new RegExp(`\\$${varName}\\s*=\\s*@\\(([\\s\\S]*?)\\)`, "m");
+/** The string literals of the PowerShell array assigned to `variableName`, `$Name = @( 'a', 'b', ... )`, in order. */
+function ps1Array(variableName: string): string[] {
+  const re = new RegExp(String.raw`\$${variableName}\s*=\s*@\(([\s\S]*?)\)`, "m");
   const match = ps1Text.match(re);
-  assert.ok(match, `could not find "$${varName} = @( ... )" in ${PS1} -- the PowerShell array syntax `
+  assert.ok(match, `could not find "$${variableName} = @( ... )" in ${PS1} -- the PowerShell array syntax `
     + "changed and this pattern needs updating, not the parity check dropped.");
-  return [...match![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  return Array.from(match[1].matchAll(/'([^']+)'/g), (m) => m[1]);
 }
 
 test("build-lean-worker-image.ps1's arrays are still found -- the vacuity guard for the parse itself", () => {
@@ -54,7 +57,7 @@ test("REMOVABLE_APPX (windows-trim.mjs) and $RemovableAppxPrefixes (build-lean-w
 
 test("KEEP_PATTERNS (windows-trim.mjs) and $NeverRemovePatterns (build-lean-worker-image.ps1) agree", () => {
   const ps1Keep = ps1Array("NeverRemovePatterns");
-  assert.deepEqual([...ps1Keep].sort(), [...KEEP_PATTERNS].sort(),
+  assert.deepEqual([...ps1Keep].toSorted(compareCodeUnits), [...KEEP_PATTERNS].toSorted(compareCodeUnits),
     "the offline (PowerShell) and live-guest (JS) keep-lists have drifted -- a pattern protected on one "
     + "path and removable on the other is the more dangerous direction, since it can take out Edge or the "
     + "speech stack on only one of the two provisioning routes.");

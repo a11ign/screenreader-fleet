@@ -16,8 +16,8 @@
  * `node src/doctor.ts`, with nothing compiled first, so they can only import `.mjs`
  * siblings.
  */
-import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * `../src/local-worker/`, NOT `./local-worker/`. These assets are not JavaScript, so tsc does not copy them
@@ -25,18 +25,18 @@ import { join } from "node:path";
  * `dist/…` when installed, because the two are siblings one level below it. Getting this wrong is not subtle:
  * the isolation gate failed with `dist/local-worker/` missing.
  */
-const assetDir = () => fileURLToPath(new URL("../src/local-worker/", import.meta.url));
+const assetDirectory = () => fileURLToPath(new URL("../src/local-worker/", import.meta.url));
 
 /** Absolute paths to the provisioning and lifecycle scripts. Absolute, because a consumer spawns them. */
 export function fleetScriptPaths() {
-  const dir = assetDir();
+  const directory = assetDirectory();
   return {
-    dir,
-    workerCtl: join(dir, "worker-ctl.sh"),
-    buildVm: join(dir, "build-vm.sh"),
-    cloneWorker: join(dir, "clone-worker.sh"),
-    createUtmVm: join(dir, "create-utm-vm.sh"),
-    fetchWindowsIso: join(dir, "fetch-windows-iso.sh"),
+    dir: directory,
+    workerCtl: join(directory, "worker-ctl.sh"),
+    buildVm: join(directory, "build-vm.sh"),
+    cloneWorker: join(directory, "clone-worker.sh"),
+    createUtmVm: join(directory, "create-utm-vm.sh"),
+    fetchWindowsIso: join(directory, "fetch-windows-iso.sh"),
     provisioning: fileURLToPath(new URL("../src/provisioning/", import.meta.url)),
   };
 }

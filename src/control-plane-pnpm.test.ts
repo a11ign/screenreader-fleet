@@ -9,36 +9,46 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+
 import { test } from "@rstest/core";
 
-const BOOTSTRAP = readFileSync(new URL("./provisioning/bootstrap-control-plane.sh", import.meta.url), "utf8");
+import type { Host, LayCommandsOptions,Run } from "./control-plane-pnpm.test.types.ts";
 
-type Host = { role: "control" | "lab" | "both"; prefix?: "" | "record-prefix"; hasCorepack?: boolean };
-type Run = { status: number | null; stderr: string; elevated: string[]; corepackRuns: string[] };
+const BOOTSTRAP = readFileSync(new URL("provisioning/bootstrap-control-plane.sh", import.meta.url), "utf8");
 
-function between(start: string, end: string): string {
-  const from = BOOTSTRAP.indexOf(start);
-  const to = BOOTSTRAP.indexOf(end);
-  assert.ok(from >= 0 && to > from, `the script no longer has "${start}" before "${end}"`);
-  return BOOTSTRAP.slice(from, to);
+function runStepTwo(host: Host): Run {
+  const root = mkdtempSync(join(tmpdir(), "bootstrap-step-2-"));
+  try {
+    return runStepTwoIn(root, host);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function runStepTwoIn(root: string, { role, prefix = "record-prefix", hasCorepack = true }: Host): Run {
+  const bin = layCommands(root, { hasCorepack });
+  const logs = { elevated: join(root, "elevated.log"), corepack: join(root, "corepack.log") };
+  for (const log of Object.values(logs)) writeFileSync(log, "");
+  const script = ["set -euo pipefail", between("is_control() {", "step 1 "), between("step 2 ", "step 3 ")].join("\n");
+  const environment = { PATH: bin, HOME: root, ROLE: role, SUDO: prefix, SUDO_E: "" };
+  const { status, stderr } = spawnSync(realTool("bash"), ["-c", script], { encoding: "utf8", env: environment });
+  return { status, stderr, elevated: lines(logs.elevated), corepackRuns: lines(logs.corepack) };
 }
 
 function realTool(name: string): string {
-  const found = (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, name)).find((path) => existsSync(path));
+  const found = (process.env.PATH ?? "").split(delimiter).map((directory) => join(directory, name)).find((path) => existsSync(path));
   assert.ok(found, `${name} is not on PATH`);
   return found;
 }
 
-function standIn(path: string, body: string): void {
-  writeFileSync(path, `#!${realTool("bash")}\n${body}\n`, { mode: 0o755 });
-}
-
-function lines(path: string): string[] {
-  return readFileSync(path, "utf8").split("\n").filter(Boolean);
-}
-
-/** Node 24 and git are already there, so step 2 installs neither. `record-prefix` stands in for the `SUDO` command. */
-function layCommands(root: string, hasCorepack: boolean): string {
+/**
+ * Node 24 and git are already there, so step 2 installs neither. `record-prefix` stands in for the `SUDO` command.
+ *
+ * @param root the throwaway directory
+ * @param options what the host has
+ * @param options.hasCorepack whether `corepack` is on it
+ */
+function layCommands(root: string, { hasCorepack }: LayCommandsOptions): string {
   const bin = join(root, "bin");
   mkdirSync(bin);
   symlinkSync(realTool("awk"), join(bin, "awk"));
@@ -49,19 +59,19 @@ function layCommands(root: string, hasCorepack: boolean): string {
   return bin;
 }
 
-function runStepTwo({ role, prefix = "record-prefix", hasCorepack = true }: Host): Run {
-  const root = mkdtempSync(join(tmpdir(), "bootstrap-step-2-"));
-  try {
-    const bin = layCommands(root, hasCorepack);
-    const logs = { elevated: join(root, "elevated.log"), corepack: join(root, "corepack.log") };
-    for (const log of Object.values(logs)) writeFileSync(log, "");
-    const script = ["set -euo pipefail", between("is_control() {", "step 1 "), between("step 2 ", "step 3 ")].join("\n");
-    const env = { PATH: bin, HOME: root, ROLE: role, SUDO: prefix, SUDO_E: "" };
-    const { status, stderr } = spawnSync(realTool("bash"), ["-c", script], { encoding: "utf8", env });
-    return { status, stderr, elevated: lines(logs.elevated), corepackRuns: lines(logs.corepack) };
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+function standIn(path: string, body: string): void {
+  writeFileSync(path, `#!${realTool("bash")}\n${body}\n`, { mode: 0o755 });
+}
+
+function lines(path: string): string[] {
+  return readFileSync(path, "utf8").split("\n").filter(Boolean);
+}
+
+function between(start: string, end: string): string {
+  const from = BOOTSTRAP.indexOf(start);
+  const to = BOOTSTRAP.indexOf(end);
+  assert.ok(from !== -1 && to > from, `the script no longer has "${start}" before "${end}"`);
+  return BOOTSTRAP.slice(from, to);
 }
 
 for (const role of ["control", "lab", "both"] as const) {
