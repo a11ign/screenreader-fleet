@@ -20,8 +20,8 @@
  * something is already stale — and this repo has shipped an inert remedy before and confirmed it by results
  * it had no part in producing.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 
 import { remedyLines } from "./worker-code-check.ts";
 
@@ -47,21 +47,29 @@ test("a local VM is told no command deploys to it, and is not sent to the remove
     "a VM absent from inventory.yml cannot be deployed to by pulling — it has no checkout to pull into");
 });
 
-test("a mixed fleet is told which half has a route, and says which applies to how many", () => {
-  // The case that makes a single unconditional message wrong rather than merely imprecise: half the fleet
-  // would follow advice that cannot work, and the failure looks like an unreachable machine.
+/**
+ * The case that makes a single unconditional message wrong rather than merely imprecise: half the fleet would follow advice that
+ * cannot work, and the failure looks like an unreachable machine.
+ */
+function namesWhoHasARoute() {
   const out = joined([BARE_METAL[0], LOCAL_VM, BARE_METAL[1]]);
   assert.match(out, /3 stale worker\(s\)/);
   assert.match(out, /2 in inventory\.yml/);
   assert.match(out, /1 not in inventory\.yml/);
   assert.match(out, /npm run fleet:deploy/);
   assert.match(out, /No command deploys to them any more/);
-});
+}
 
-test("with no bare-metal fleet declared, every worker is treated as a VM", () => {
-  // A checkout with no inventory.yml is supported — `inventoryWorkerUrls` returns [] rather than throwing,
-  // because a hint must not fail the command it is only advising.
+test("a mixed fleet is told which half has a route, and says which applies to how many", namesWhoHasARoute);
+
+/**
+ * A checkout with no inventory.yml is supported — `inventoryWorkerUrls` returns [] rather than throwing, because a hint must not
+ * fail the command it is only advising.
+ */
+function treatsEveryWorkerAsAVm() {
   const out = joined([LOCAL_VM, BARE_METAL[0]], []);
   assert.match(out, /2 not in inventory\.yml/);
   assert.doesNotMatch(out, /ansible-playbook/);
-});
+}
+
+test("with no bare-metal fleet declared, every worker is treated as a VM", treatsEveryWorkerAsAVm);

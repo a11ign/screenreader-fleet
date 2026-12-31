@@ -8,14 +8,18 @@
  *
  * #4686: the same question for `cli-flags.ts`, which `control` imports directly in eight modules and which was still the
  * re-export, so it too must load from a bare directory and must reach the toolchain copy's verdict on every flag shape.
+ *
+ * The test that loads a re-export of the toolchain is the positive control for the two load tests above it: without it, a
+ * harness that loaded nothing would pass in silence. And only the CLI-entry path refuses a flag: a `control` process run
+ * with its own flags must not be refused by an import.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
+import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -26,12 +30,57 @@ import {
 } from "@a11ign/toolchain/lib/cli-flags";
 
 import { didYouMean, flagValue, nameOf, unknownFlags } from "./cli-flags.ts";
-
 import { inventoryPathsFor, unknownFlagsOf } from "./fleet-env.ts";
+import type { InBareDirectoryBody,LoadFromBareDirectoryOptions } from "./fleet-env.types.ts";
 
 const SRC = dirname(fileURLToPath(import.meta.url));
 const FLEET_ENV = join(SRC, "fleet-env.ts");
 const KNOWN = ["--list", "--inventory=", "--group-vars="];
+
+/**
+ * Loads the file at `entry` (a path under this directory) from a bare directory, with its relative closure copied beside it.
+ * The load goes through a driver FILE, not `node -e`: with `-e` the extra arguments land at argv[1], where the guard never looks.
+ *
+ * @param entry the module to load
+ * @param [options] how the process is started
+ * @param options.argv the arguments the driver is given
+ */
+function loadFromBareDirectory(entry: string, { argv = [] }: LoadFromBareDirectoryOptions = {}) {
+  return inBareDirectory((bare) => {
+    for (const file of relativeClosure(entry)) copyUnder(file, bare);
+    const copy = join(bare, entry.slice(SRC.length + 1));
+    const driver = join(bare, "driver.mjs");
+    writeFileSync(driver, `await import(${JSON.stringify(pathToFileURL(copy).href)});\n`);
+    return spawnSync(process.execPath, [driver, ...argv], { encoding: "utf8", cwd: bare });
+  });
+}
+
+/** Copies `file`, one of `SRC`, to the same place under the directory `bare`. */
+function copyUnder(file: string, bare: string): void {
+  const target = join(bare, file.slice(SRC.length + 1));
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(file, target);
+}
+
+/** Runs `body` in a fresh directory outside this checkout with no `node_modules` above it, and removes it after. */
+function inBareDirectory<T>(body: InBareDirectoryBody<T>): T {
+  const bare = mkdtempSync(join(tmpdir(), "fleet-env-bare-"));
+  try {
+    assert.equal(hasNodeModulesAbove(bare), false,
+      `${bare} has a node_modules above it, so this load would resolve a package name and prove nothing`);
+    return body(bare);
+  } finally {
+    rmSync(bare, { recursive: true, force: true });
+  }
+}
+
+/** Whether any ancestor of `directory` holds a `node_modules`, which is what would let a package-name import resolve. */
+function hasNodeModulesAbove(directory: string): boolean {
+  for (let current = directory; ; current = dirname(current)) {
+    if (existsSync(join(current, "node_modules"))) return true;
+    if (current === parse(current).root) return false;
+  }
+}
 
 /** Every relative import reachable from `entry`, as paths under `SRC` (the closure the control plane would walk). */
 function relativeClosure(entry: string): string[] {
@@ -46,42 +95,6 @@ function relativeClosure(entry: string): string[] {
   return [...seen];
 }
 
-/** Whether any ancestor of `dir` holds a `node_modules`, which is what would let a package-name import resolve. */
-function hasNodeModulesAbove(dir: string): boolean {
-  for (let current = dir; ; current = dirname(current)) {
-    if (existsSync(join(current, "node_modules"))) return true;
-    if (current === parse(current).root) return false;
-  }
-}
-
-/** Runs `body` in a fresh directory outside this checkout with no `node_modules` above it, and removes it after. */
-function inBareDirectory<T>(body: (bare: string) => T): T {
-  const bare = mkdtempSync(join(tmpdir(), "fleet-env-bare-"));
-  try {
-    assert.equal(hasNodeModulesAbove(bare), false,
-      `${bare} has a node_modules above it, so this load would resolve a package name and prove nothing`);
-    return body(bare);
-  } finally {
-    rmSync(bare, { recursive: true, force: true });
-  }
-}
-
-/** Loads the file at `entry` (a path under this directory) from a bare directory, with its relative closure copied beside it. */
-function loadFromBareDirectory(entry: string, { argv = [] }: { argv?: string[] } = {}) {
-  return inBareDirectory((bare) => {
-    for (const file of relativeClosure(entry)) {
-      const target = join(bare, file.slice(SRC.length + 1));
-      mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(file, target);
-    }
-    const copy = join(bare, entry.slice(SRC.length + 1));
-    // A driver FILE, not `node -e`: with `-e` the extra arguments land at argv[1], where the guard never looks.
-    const driver = join(bare, "driver.mjs");
-    writeFileSync(driver, `await import(${JSON.stringify(pathToFileURL(copy).href)});\n`);
-    return spawnSync(process.execPath, [driver, ...argv], { encoding: "utf8", cwd: bare });
-  });
-}
-
 test("fleet-env.ts LOADS from a directory with no node_modules above it", () => {
   const closure = relativeClosure(FLEET_ENV);
   assert.ok(closure.length >= 2, `the closure is ${closure.length} file(s), so it followed no import and proves nothing`);
@@ -92,17 +105,21 @@ test("fleet-env.ts LOADS from a directory with no node_modules above it", () => 
 
 test("cli-flags.ts LOADS from a directory with no node_modules above it, which is what eight control modules need", () => {
   const closure = relativeClosure(join(SRC, "cli-flags.ts"));
-  assert.deepEqual(closure.map((file) => file.slice(SRC.length + 1)), ["cli-flags.ts"]);
+  assert.deepEqual(closure.map((file) => file.slice(SRC.length + 1)), ["cli-flags.ts", "cli-flags.types.ts", "lib/compare-code-units.ts"]);
   const loaded = loadFromBareDirectory(join(SRC, "cli-flags.ts"));
   assert.equal(loaded.status, 0, `cli-flags.ts cannot be loaded without an install:\n${loaded.stderr}`);
 });
 
+/**
+ * The text of the module the positive control loads. A FIXTURE written here, because the repository's own `cli-flags.ts`
+ * is no longer the re-export and must not be.
+ */
+const A_REEXPORT = 'export { unknownFlags } from "@a11ign/toolchain/lib/cli-flags";\n';
+
 test("the harness can see the failure: a re-export of the toolchain does NOT load from a bare directory", () => {
-  // The positive control for the two tests above. Without it, a harness that loaded nothing would pass in silence.
-  // A FIXTURE written here, because the repository's own `cli-flags.ts` is no longer the re-export and must not be.
   const loaded = inBareDirectory((bare) => {
     const reexport = join(bare, "reexport.mjs");
-    writeFileSync(reexport, 'export { unknownFlags } from "@a11ign/toolchain/lib/cli-flags";\n');
+    writeFileSync(reexport, A_REEXPORT);
     return spawnSync(process.execPath, [reexport], { encoding: "utf8", cwd: bare });
   });
   assert.notEqual(loaded.status, 0, "a package-name import loaded with no install, so the bare directory is not bare");
@@ -110,7 +127,6 @@ test("the harness can see the failure: a re-export of the toolchain does NOT loa
 });
 
 test("importing it as a library never inspects the importer's flags", () => {
-  // Only the CLI-entry path refuses. A `control` process run with its own flags must not be refused by an import.
   const loaded = loadFromBareDirectory(FLEET_ENV, { argv: ["--not-a-fleet-env-flag"] });
   assert.equal(loaded.status, 0, loaded.stderr);
 });
@@ -123,68 +139,80 @@ test("run as the command, an unknown flag is refused with exit 2 and named", () 
   assert.equal(run.stdout, "", "a refused run must print nothing a shell would eval");
 });
 
-test("the in-package check reaches the toolchain copy's verdict on every flag shape", () => {
-  // The toolchain's copy is the one shared guard (#4425); this module cannot import it, so it carries a four-line
-  // equivalent, and THIS is what stops the two drifting apart.
-  const vectors: string[][] = [
-    [], ["--list"], ["--lisst"], ["--inventory=/a=b/inventory.yml"], ["--group-vars="], ["-e", "x=1"], ["--", "--list"],
-    ["positional"], ["--nope=3", "--list"], ["--list=anything"], ["-"], ["--inventory", "path"],
-  ];
-  for (const argv of vectors) {
-    assert.deepEqual(unknownFlagsOf(argv), toolchainUnknownFlags(argv, KNOWN), `argv ${JSON.stringify(argv)}`);
-  }
-});
-
-test("the in-package flag value reaches the toolchain copy's on every value shape", () => {
-  const dir = mkdtempSync(join(tmpdir(), "fleet-env-flag-"));
-  try {
-    const inventory = join(dir, "a=b.yml");
-    const groupVars = join(dir, "group.yml");
-    writeFileSync(inventory, "");
-    writeFileSync(groupVars, "");
-    const argv = [`--inventory=${inventory}`, `--group-vars=${groupVars}`, `--inventory=${groupVars}`];
-    assert.equal(inventoryPathsFor({ argv }).inventoryPath, toolchainFlagValue(argv, "inventory"),
-      "the first of a repeated flag wins, and a value holding its own `=` is not truncated");
-    assert.equal(inventoryPathsFor({ argv }).groupVarsPath, toolchainFlagValue(argv, "group-vars"));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
+/**
+ * The flag shapes both copies are asked about. The toolchain's copy is the one shared guard (#4425); `fleet-env.ts` cannot
+ * import it, so it carries a small equivalent, and comparing the two on these is what stops them drifting apart.
+ */
 const VECTORS: string[][] = [
   [], ["--list"], ["--lisst"], ["--inventory=/a=b/inventory.yml"], ["--group-vars="], ["-e", "x=1"], ["--", "--list"],
   ["positional"], ["--nope=3", "--list"], ["--list=anything"], ["-"], ["--inventory", "path"],
 ];
 
-test("cli-flags.ts's pure functions reach the toolchain copy's answer on every flag shape (#4686)", () => {
+test("the in-package check reaches the toolchain copy's verdict on every flag shape", () => {
   for (const argv of VECTORS) {
-    assert.deepEqual(unknownFlags(argv, KNOWN), toolchainUnknownFlags(argv, KNOWN), `unknownFlags ${JSON.stringify(argv)}`);
-    for (const argument of argv) assert.equal(nameOf(argument), toolchainNameOf(argument), `nameOf ${JSON.stringify(argument)}`);
-    for (const name of ["list", "inventory", "group-vars", "absent"]) {
-      assert.equal(flagValue(argv, name), toolchainFlagValue(argv, name), `flagValue ${name} ${JSON.stringify(argv)}`);
-    }
+    assert.deepEqual(unknownFlagsOf(argv), toolchainUnknownFlags(argv, KNOWN), `argv ${JSON.stringify(argv)}`);
   }
+});
+
+function assertFlagValuesMatch(directory: string): void {
+  const inventory = join(directory, "a=b.yml");
+  const groupVariables = join(directory, "group.yml");
+  writeFileSync(inventory, "");
+  writeFileSync(groupVariables, "");
+  const argv = [`--inventory=${inventory}`, `--group-vars=${groupVariables}`, `--inventory=${groupVariables}`];
+  assert.equal(inventoryPathsFor({ argv }).inventoryPath, toolchainFlagValue(argv, "inventory"),
+    "the first of a repeated flag wins, and a value holding its own `=` is not truncated");
+  assert.equal(inventoryPathsFor({ argv }).groupVarsPath, toolchainFlagValue(argv, "group-vars"));
+}
+
+test("the in-package flag value reaches the toolchain copy's on every value shape", () => {
+  const directory = mkdtempSync(join(tmpdir(), "fleet-env-flag-"));
+  try {
+    assertFlagValuesMatch(directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("cli-flags.ts's pure functions reach the toolchain copy's answer on every flag shape (#4686)", () => {
+  for (const argv of VECTORS) assertSameAnswers(argv);
   for (const typo of ["--lisst", "--inventroy", "--group-var", "--completely-unrelated-flag-name"]) {
     assert.equal(didYouMean(typo, KNOWN), toolchainDidYouMean(typo, KNOWN), `didYouMean ${typo}`);
   }
 });
 
-test("cli-flags.ts's refusal prints what the toolchain copy's prints and exits the same (#4686)", () => {
-  // `refuseUnknownFlags` is the one function with side effects, so it is compared by running each as the command.
-  const toolchain = createRequire(import.meta.url).resolve("@a11ign/toolchain/lib/cli-flags");
-  const refusal = (module: string, argv: string[]) => inBareDirectory((dir) => {
-    const driver = join(dir, "driver.mjs");
+function assertSameAnswers(argv: string[]): void {
+  assert.deepEqual(unknownFlags(argv, KNOWN), toolchainUnknownFlags(argv, KNOWN), `unknownFlags ${JSON.stringify(argv)}`);
+  for (const argument of argv) assert.equal(nameOf(argument), toolchainNameOf(argument), `nameOf ${JSON.stringify(argument)}`);
+  for (const name of ["list", "inventory", "group-vars", "absent"]) {
+    assert.equal(flagValue(argv, name), toolchainFlagValue(argv, name), `flagValue ${name} ${JSON.stringify(argv)}`);
+  }
+}
+
+function assertSameRefusal(toolchain: string, argv: string[]): void {
+  const ours = refusal(join(SRC, "cli-flags.ts"), argv);
+  const theirs = refusal(toolchain, argv);
+  assert.equal(ours.status, theirs.status, `exit status for ${JSON.stringify(argv)}`);
+  assert.equal(ours.stderr, theirs.stderr, `stderr for ${JSON.stringify(argv)}`);
+  assert.equal(ours.stdout, theirs.stdout, `stdout for ${JSON.stringify(argv)}`);
+}
+
+/** Runs `refuseUnknownFlags` of the file `module` as the command, on `argv`. */
+function refusal(module: string, argv: string[]) {
+  return inBareDirectory((directory) => {
+    const driver = join(directory, "driver.mjs");
     writeFileSync(driver, `import { refuseUnknownFlags } from ${JSON.stringify(pathToFileURL(module).href)};\n`
       + `refuseUnknownFlags(${JSON.stringify(KNOWN)}, { entry: import.meta.url, command: "npm run fleet:env" });\n`
       + 'console.log("ran");\n');
-    return spawnSync(process.execPath, [driver, ...argv], { encoding: "utf8", cwd: dir });
+    return spawnSync(process.execPath, [driver, ...argv], { encoding: "utf8", cwd: directory });
   });
-  for (const argv of [[], ["--list"], ["--lisst"], ["-e", "x=1"], ["--nope=3", "--inventory=/x"]]) {
-    const ours = refusal(join(SRC, "cli-flags.ts"), argv);
-    const theirs = refusal(toolchain, argv);
-    assert.equal(ours.status, theirs.status, `exit status for ${JSON.stringify(argv)}`);
-    assert.equal(ours.stderr, theirs.stderr, `stderr for ${JSON.stringify(argv)}`);
-    assert.equal(ours.stdout, theirs.stdout, `stdout for ${JSON.stringify(argv)}`);
-  }
+}
+
+/** `refuseUnknownFlags` is the one function with side effects, so it is compared by running each copy as the command. */
+const REFUSAL_VECTORS: string[][] = [[], ["--list"], ["--lisst"], ["-e", "x=1"], ["--nope=3", "--inventory=/x"]];
+
+test("cli-flags.ts's refusal prints what the toolchain copy's prints and exits the same (#4686)", () => {
+  const toolchain = createRequire(import.meta.url).resolve("@a11ign/toolchain/lib/cli-flags");
+  for (const argv of REFUSAL_VECTORS) assertSameRefusal(toolchain, argv);
   assert.equal(refusal(join(SRC, "cli-flags.ts"), ["--lisst"]).status, 2, "the refusal itself must still fire, or equal-and-silent passes");
 });

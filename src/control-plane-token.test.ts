@@ -10,46 +10,63 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+
 import { test } from "@rstest/core";
 
-const BOOTSTRAP = readFileSync(new URL("./provisioning/bootstrap-control-plane.sh", import.meta.url), "utf8");
+import type { Host, LayCommandsResult, LayFilesOptions, RunStepFourResult, WithStatusStderr } from "./control-plane-token.test.types.ts";
+
+const BOOTSTRAP = readFileSync(new URL("provisioning/bootstrap-control-plane.sh", import.meta.url), "utf8");
 
 /** The tools step 4 only reads or writes the throwaway home with. */
 const REAL_TOOLS = ["awk", "cat", "chmod", "grep", "head", "mkdir", "sort"];
 
-// A `gh` that is installed and was never logged in: every command but `--version` exits 4, as the real one does.
+/** A `gh` that is installed and was never logged in: every command but `--version` exits 4, as the real one does. */
 const GH = '[ "$1" = --version ] && { echo "gh version 2.0.0"; exit 0; }; exit 4';
 
-type Host = { ghInstalled: boolean; requirements?: boolean };
-
-function between(start: string, end: string): string {
-  const from = BOOTSTRAP.indexOf(start);
-  const to = BOOTSTRAP.indexOf(end);
-  assert.ok(from >= 0 && to > from, `the script no longer has "${start}" before "${end}"`);
-  return BOOTSTRAP.slice(from, to);
+/**
+ * Runs step 4 as a control host with Ansible, a complete checkout and a fleet key, and no GitHub credential.
+ *
+ * @param host how this one differs
+ */
+function runStepFour(host: Host): RunStepFourResult {
+  const root = mkdtempSync(join(tmpdir(), "bootstrap-step-4-"));
+  try {
+    return runStepFourIn(root, host);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
-function standIn(path: string, body: string): void {
-  writeFileSync(path, `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+function runStepFourIn(root: string, host: Host): RunStepFourResult {
+  const home = join(root, "home");
+  const control = join(root, "control");
+  layFiles({ home, control, requirements: host.requirements });
+  const { bin, sudoLog } = layCommands(root, host);
+  const script = [
+    "set -euo pipefail",
+    between("step() {", "step 1 "),
+    "is_control() { true; }",
+    between("step 4 ", "step 5 "),
+  ].join("\n");
+  const environment = { PATH: bin, HOME: home, CONTROL_PATH: control, SUDO: "record-only" };
+  const output = execFileSync(realTool("bash"), ["-c", script], { encoding: "utf8", env: environment });
+  return { output, sudo: readFileSync(sudoLog, "utf8") };
 }
 
 function realTool(name: string): string {
-  const found = (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, name)).find((path) => existsSync(path));
+  const found = (process.env.PATH ?? "").split(delimiter).map((directory) => join(directory, name)).find((path) => existsSync(path));
   assert.ok(found, `${name} is not on PATH`);
   return found;
 }
 
-/** Control's checkout and the fleet key step 4 looks for, so it has nothing of its own to warn about. */
-function layFiles({ home, control, requirements = true }: { home: string; control: string; requirements?: boolean }): void {
-  mkdirSync(join(control, "ansible"), { recursive: true });
-  if (requirements) writeFileSync(join(control, "ansible/requirements.yml"), "");
-  mkdirSync(join(home, ".ssh"), { recursive: true });
-  writeFileSync(join(home, ".ssh/a11y-witness_ed25519"), "");
-  writeFileSync(join(home, ".ssh/a11y-witness_ed25519.pub"), "ssh-ed25519 STAND-IN\n");
-}
-
-/** Every command step 4 runs. `SUDO` changes nothing: it records the command, and "installs" gh by laying the stand-in. */
-function layCommands(root: string, { ghInstalled }: Host): { bin: string; sudoLog: string } {
+/**
+ * Every command step 4 runs. `SUDO` changes nothing: it records the command, and "installs" gh by laying the stand-in.
+ *
+ * @param root the throwaway directory
+ * @param host what the host has
+ * @param host.ghInstalled whether `gh` is on it already
+ */
+function layCommands(root: string, { ghInstalled }: Host): LayCommandsResult {
   const bin = join(root, "bin");
   const sudoLog = join(root, "sudo.log");
   const packagedGh = join(root, "gh");
@@ -67,26 +84,31 @@ function layCommands(root: string, { ghInstalled }: Host): { bin: string; sudoLo
   return { bin, sudoLog };
 }
 
-/** Runs step 4 as a control host with Ansible, a complete checkout and a fleet key, and no GitHub credential. */
-function runStepFour(host: Host): { output: string; sudo: string } {
-  const root = mkdtempSync(join(tmpdir(), "bootstrap-step-4-"));
-  try {
-    const home = join(root, "home");
-    const control = join(root, "control");
-    layFiles({ home, control, requirements: host.requirements });
-    const { bin, sudoLog } = layCommands(root, host);
-    const script = [
-      "set -euo pipefail",
-      between("step() {", "step 1 "),
-      "is_control() { true; }",
-      between("step 4 ", "step 5 "),
-    ].join("\n");
-    const env = { PATH: bin, HOME: home, CONTROL_PATH: control, SUDO: "record-only" };
-    const output = execFileSync(realTool("bash"), ["-c", script], { encoding: "utf8", env });
-    return { output, sudo: readFileSync(sudoLog, "utf8") };
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+function standIn(path: string, body: string): void {
+  writeFileSync(path, `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+}
+
+/**
+ * Control's checkout and the fleet key step 4 looks for, so it has nothing of its own to warn about.
+ *
+ * @param options where they go
+ * @param options.home the home directory the key is in
+ * @param options.control control's checkout
+ * @param [options.requirements] whether the checkout has its `requirements.yml`
+ */
+function layFiles({ home, control, requirements = true }: LayFilesOptions): void {
+  mkdirSync(join(control, "ansible"), { recursive: true });
+  if (requirements) writeFileSync(join(control, "ansible/requirements.yml"), "");
+  mkdirSync(join(home, ".ssh"), { recursive: true });
+  writeFileSync(join(home, ".ssh/a11y-witness_ed25519"), "");
+  writeFileSync(join(home, ".ssh/a11y-witness_ed25519.pub"), "ssh-ed25519 STAND-IN\n");
+}
+
+function between(start: string, end: string): string {
+  const from = BOOTSTRAP.indexOf(start);
+  const to = BOOTSTRAP.indexOf(end);
+  assert.ok(from !== -1 && to > from, `the script no longer has "${start}" before "${end}"`);
+  return BOOTSTRAP.slice(from, to);
 }
 
 test("with no GitHub credential, the control-plane bootstrap warns of nothing", () => {
@@ -103,9 +125,9 @@ test("the control-plane bootstrap installs gh where it is missing, and asks for 
 });
 
 test("a control checkout with no requirements.yml stops the bootstrap, rather than finishing without collections", () => {
-  assert.throws(() => runStepFour({ ghInstalled: true, requirements: false }), (error: { status: number; stderr: string }) => {
+  assert.throws(() => runStepFour({ ghInstalled: true, requirements: false }), (error: WithStatusStderr) => {
     assert.equal(error.status, 1);
-    assert.match(String(error.stderr), /control\/ansible\/requirements\.yml is missing/);
+    assert.match(error.stderr, /control\/ansible\/requirements\.yml is missing/);
     return true;
   });
 });

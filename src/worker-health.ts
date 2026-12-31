@@ -22,6 +22,8 @@
  * you end up with nothing left to serve (Distributed Systems with Node.js, ch. 4).
  */
 
+import type { AssessWorkerResult,AssessWorkerVitals, WorkerIsUsableHealth } from "./worker-health.types.ts";
+
 /**
  * Can this worker take a capture right now? ONE definition, because there were four that disagreed.
  *
@@ -35,10 +37,10 @@
  * and `capture-real-pages.mjs` tested `=== true`, so both would have waited out their whole readiness
  * budget against a perfectly good older worker and then blamed the page.
  *
- * @param {{ busy?: boolean, ready?: boolean } | null | undefined} health
- * @returns {boolean}
+ * @param health the worker's `/health` body, or nothing when none was heard
+ * @returns
  */
-export function workerIsUsable(health: { busy?: boolean; ready?: boolean; } | null | undefined): boolean {
+export function workerIsUsable(health: WorkerIsUsableHealth | null = null): boolean {
   if (!health) return false;
   return !health.busy && health.ready !== false;
 }
@@ -50,14 +52,15 @@ const MIN_CAPTURES_TO_JUDGE = 4;
 const DEGRADED_RECOVERY_SHARE = 0.5;
 
 /**
- * @param {{ captures?: number, recoveries?: number, failures?: number } | null | undefined} vitals
- * @returns {{ degraded: boolean, reason: string | null, recoveryShare: number | null }}
+ * The verdict on one worker, from the share of its captures that needed a recovery. Recoveries are counted
+ * per capture served, so the share can exceed nothing sensible above 1.
+ *
+ * @param vitals the counts the worker reports, or nothing from a worker that reports none
+ * @returns
  */
-export function assessWorker(vitals: { captures?: number; recoveries?: number; failures?: number; } | null | undefined): { degraded: boolean; reason: string | null; recoveryShare: number | null; } {
-  const captures = vitals?.captures ?? 0;
+export function assessWorker(vitals: AssessWorkerVitals | null = null): AssessWorkerResult {
   const recoveries = vitals?.recoveries ?? 0;
-  // Recoveries are counted per capture served, so the share can exceed nothing sensible above 1.
-  const attempted = captures + (vitals?.failures ?? 0);
+  const attempted = (vitals?.captures ?? 0) + (vitals?.failures ?? 0);
   if (attempted < MIN_CAPTURES_TO_JUDGE) {
     return { degraded: false, reason: null, recoveryShare: null };
   }
@@ -65,11 +68,17 @@ export function assessWorker(vitals: { captures?: number; recoveries?: number; f
   if (recoveryShare <= DEGRADED_RECOVERY_SHARE) {
     return { degraded: false, reason: null, recoveryShare };
   }
-  return {
-    degraded: true,
-    recoveryShare,
-    reason: `${recoveries} of ${attempted} captures needed a screen-reader recovery ` +
-      `(${Math.round(recoveryShare * 100)}%) — this guest's NVDA is failing and every capture pays for it. ` +
-      "Reinstall NVDA or re-provision it (docs/nvda-worker-runbook.md); it is still serving, just slowly.",
-  };
+  return { degraded: true, recoveryShare, reason: degradedReason(recoveries, attempted) };
+}
+
+/**
+ * What an operator is told about a degraded guest.
+ *
+ * @param recoveries how many captures needed one
+ * @param attempted how many captures there were
+ */
+function degradedReason(recoveries: number, attempted: number): string {
+  return `${recoveries} of ${attempted} captures needed a screen-reader recovery ` +
+    `(${Math.round((recoveries / attempted) * 100)}%) — this guest's NVDA is failing and every capture pays for it. ` +
+    "Reinstall NVDA or re-provision it (docs/nvda-worker-runbook.md); it is still serving, just slowly.";
 }

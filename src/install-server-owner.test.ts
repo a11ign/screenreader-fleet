@@ -5,9 +5,10 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
 import { test } from "@rstest/core";
 
-const BARE_METAL = fileURLToPath(new URL("./provisioning/bare-metal/", import.meta.url));
+const BARE_METAL = fileURLToPath(new URL("provisioning/bare-metal/", import.meta.url));
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 test("this repository ships no systemd unit for the install server", () => {

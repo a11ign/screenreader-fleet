@@ -20,6 +20,7 @@
  * the verification over HTTP — which is this repo's rule after a hash-check that returned EMPTY whenever
  * the channel it used was broken, and read as a flaky tool rather than a failed deploy.
  */
+import type { ProtocolVerdictOptions, ProtocolVerdictResult, ServedProtocolsResult } from "./protocol-guard.types.ts";
 import { requestJson } from "./worker-http.ts";
 
 /**
@@ -49,44 +50,73 @@ export const RECAPTURE_COST =
   + "2026-09-23T14:26Z; how long that takes depends on the fleet, so time a run rather than trust a figure)";
 
 /** How long a worker gets to answer `/health` before it counts as unreachable. */
-const HEALTH_TIMEOUT_MS = 5_000;
+const HEALTH_TIMEOUT_MS = 5000;
 
 /**
  * Decide whether a deploy may proceed.
  *
- * @param {{ local: number|string|null, served: {worker: string, protocol: number|string|null}[],
- *           allowed: boolean, source?: string }} input
- * @returns {{ refuse: boolean, message: string }}
+ * @param options the two sides to compare
+ * @param options.local the version this checkout would ship
+ * @param options.served what each worker says it serves
+ * @param options.allowed whether the change was asked for
+ * @param options.source the file `local` was read from
+ * @returns
  */
-export function protocolVerdict({ local, served, allowed, source }: {
-        local: number | string | null; served: { worker: string; protocol: number | string | null; }[];
-        allowed: boolean; source?: string;
-    }): { refuse: boolean; message: string; } {
-  if (local === null || local === undefined) {
-    // NAMES THE FILE IT WAS GIVEN, never a hardcoded one. This message said "from capture-core.mjs" while
-    // the caller had long since been pointed elsewhere, so the one sentence a broken guard prints sent the
-    // reader to a file that was not the problem.
-    return { refuse: true, message: `cannot read CAPTURE_PROTOCOL_VERSION from ${source ?? "the worker "
-      + "source"}, so this deploy cannot say whether it would invalidate the corpus. That is a broken `
-      + "guard, not a clean one." };
-  }
+export function protocolVerdict({ local, served, allowed, source }: ProtocolVerdictOptions): ProtocolVerdictResult {
+  if (local === null || local === undefined) return unreadableLocal(source);
   const reachable = served.filter((s) => s.protocol !== null && s.protocol !== undefined);
-  // EXAMINED NOTHING IS NOT AGREEMENT. If no worker answered, the guard has no opinion — and a guard with
-  // no opinion that reports success is the `evidence:check` defect: it exited 0 saying "evidence unchanged"
-  // having compared 2 of 48, because its own guard covered only `compared === 0` and called that "the
-  // extreme case rather than a different one". Nothing here is the extreme case of that; it IS that.
-  if (reachable.length === 0) {
-    return { refuse: !allowed, message: "no worker answered /health, so nothing could say which "
-      + `CAPTURE_PROTOCOL_VERSION the fleet is serving. Local is ${local}. Deploying blind could invalidate `
-      + "every cached capture. Check `npm run fleet:status`, or pass --allow-protocol-change if you mean it." };
-  }
+  if (reachable.length === 0) return { refuse: !allowed, message: noAnswerMessage(local) };
   const differing = reachable.filter((s) => String(s.protocol) !== String(local));
   if (differing.length === 0) return { refuse: false, message: "" };
   const detail = differing.map((s) => `    ${s.worker} serves ${s.protocol}`).join("\n");
-  if (allowed) {
-    return { refuse: false, message: `\n  Deploying CAPTURE_PROTOCOL_VERSION ${local} as requested.\n${detail}\n`
-      + "  Every cached capture becomes invalid and the next run recaptures all of them.\n" };
-  }
+  return allowed ? announcedChange(local, detail) : refusedChange(local, detail);
+}
+
+/**
+ * The refusal when this checkout's version cannot be read. It NAMES THE FILE IT WAS GIVEN, never a hardcoded
+ * one. This message said "from capture-core.mjs" while the caller had long since been pointed elsewhere, so
+ * the one sentence a broken guard prints sent the reader to a file that was not the problem.
+ *
+ * @param source the file the version was to be read from
+ */
+function unreadableLocal(source?: string): ProtocolVerdictResult {
+  return { refuse: true, message: `cannot read CAPTURE_PROTOCOL_VERSION from ${source ?? "the worker "
+    + "source"}, so this deploy cannot say whether it would invalidate the corpus. That is a broken `
+    + "guard, not a clean one." };
+}
+
+/**
+ * EXAMINED NOTHING IS NOT AGREEMENT. If no worker answered, the guard has no opinion — and a guard with no
+ * opinion that reports success is the `evidence:check` defect: it exited 0 saying "evidence unchanged" having
+ * compared 2 of 48, because its own guard covered only `compared === 0` and called that "the extreme case
+ * rather than a different one". Nothing here is the extreme case of that; it IS that.
+ *
+ * @param local the version this checkout would ship
+ */
+function noAnswerMessage(local: number | string): string {
+  return "no worker answered /health, so nothing could say which "
+    + `CAPTURE_PROTOCOL_VERSION the fleet is serving. Local is ${local}. Deploying blind could invalidate `
+    + "every cached capture. Check `npm run fleet:status`, or pass --allow-protocol-change if you mean it.";
+}
+
+/**
+ * The notice for a change that was asked for.
+ *
+ * @param local the version being deployed
+ * @param detail one line per differing worker
+ */
+function announcedChange(local: number | string, detail: string): ProtocolVerdictResult {
+  return { refuse: false, message: `\n  Deploying CAPTURE_PROTOCOL_VERSION ${local} as requested.\n${detail}\n`
+    + "  Every cached capture becomes invalid and the next run recaptures all of them.\n" };
+}
+
+/**
+ * The refusal for a change nobody asked for.
+ *
+ * @param local the version this checkout would ship
+ * @param detail one line per differing worker
+ */
+function refusedChange(local: number | string, detail: string): ProtocolVerdictResult {
   return { refuse: true, message:
     `\nREFUSING TO DEPLOY: this checkout has CAPTURE_PROTOCOL_VERSION = ${local}, and the fleet does not.\n\n`
     + `${detail}\n\n`
@@ -100,27 +130,29 @@ export function protocolVerdict({ local, served, allowed, source }: {
  * Ask each worker which protocol it serves.
  *
  * A worker that cannot be reached reports `null` rather than being dropped, so the caller can tell "the
- * fleet agrees" from "we could not ask" — the distinction the verdict above turns on.
+ * fleet agrees" from "we could not ask" — the distinction the verdict above turns on. Unreachable is a
+ * VERDICT here, handled by `protocolVerdict`, not an error: swallowing it would be wrong only if nothing
+ * downstream distinguished it, and something does.
  *
- * @param {string[]} urls
- * @returns {Promise<{worker: string, protocol: number|string|null}[]>}
+ * It asks through `requestJson`, not `fetch` -- the same worker JSON API this repo's own audit found
+ * duplicated with its own timeout mechanism at several other call sites (worker-http.mjs's own header), and
+ * this one is on the deploy-guard path: a swallowed truncation here would misreport a fleet mid-protocol-bump
+ * as unreachable rather than as differing, silently weakening the one check standing between a deploy and an
+ * unannounced cache wipe.
+ *
+ * The protocol is `?? null` and never `?? 0`: a worker predating the field has no opinion, and reading absence
+ * as a number is the defect this project pays for most often. `response.json` is `undefined` rather than a
+ * throw on unparseable JSON (requestJson's own contract), which `?.` already treats as "no opinion".
+ *
+ * @param urls the workers' base URLs
+ * @returns
  */
-export async function servedProtocols(urls: string[]): Promise<{ worker: string; protocol: number | string | null; }[]> {
+export async function servedProtocols(urls: string[]): Promise<ServedProtocolsResult[]> {
   return Promise.all(urls.map(async (url) => {
     try {
-      // `requestJson`, not `fetch` -- the same worker JSON API this repo's own audit found duplicated with
-      // its own timeout mechanism at several other call sites (worker-http.mjs's own header), and this one
-      // is on the deploy-guard path: a swallowed truncation here would misreport a fleet mid-protocol-bump
-      // as unreachable rather than as differing, silently weakening the one check standing between a
-      // deploy and an unannounced cache wipe.
       const response = await requestJson(`${url.replace(/\/$/, "")}/health`, { timeoutMs: HEALTH_TIMEOUT_MS });
-      // `?? null` and never `?? 0`: a worker predating the field has no opinion, and reading absence as a
-      // number is the defect this project pays for most often. `response.json` is `undefined` rather than
-      // a throw on unparseable JSON (requestJson's own contract), which `?.` already treats as "no opinion".
       return { worker: url, protocol: response.json?.environment?.captureProtocol ?? null };
     } catch {
-      // Deliberately not rethrown: unreachable is a VERDICT here, handled by `protocolVerdict`, not an
-      // error. Swallowing it would be wrong only if nothing downstream distinguished it, and something does.
       return { worker: url, protocol: null };
     }
   }));

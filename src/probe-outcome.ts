@@ -1,33 +1,8 @@
-// @ts-check
-/**
- * WHAT ONE `/health` PROBE CAN SAY, for the entries that reach a worker from the PUBLISHED side and by hand
- * (`witness`, `worker:compare`, `auth:leak-check`, #2683 of #2655).
- *
- * Imports `worker-http` and nothing else: no `control` (this package is published and `@a11ign/control` never
- * is, `worker-fleet-does-not-read-control.test.ts`) and no corpus reader, so a test may import it without
- * pulling the corpus closure in. These entries do NOT wake a box (ADR 0012, product-manager 2026-09-26): they
- * say it did not answer, and name the command that wakes one. `packages/control/src/fleet-wake.mjs` keeps its
- * own `probeWorker` with the same five outcomes because it is the unpublished side of that line.
- *
- * The outcomes, and the one distinction that matters (an unanswered probe is UNKNOWN, never "down"):
- *
- *   ready       the box's own report, `ready: true`
- *   busy        the box's own report, `busy: true`: a capture is running. Up, and not free
- *   not-ready   it answered and its own `ready:false` says why, or it answered a non-2xx status. UP
- *   refused     the connection was refused, so something answered the TCP handshake with a reset: the BOX IS UP
- *               and the worker is not listening. UP
- *   no-answer   nothing came back inside the timeout (`timedOut`), or the transport failed some other way
- *               (unreachable, reset). One silent probe cannot separate "off" from "slow" from "the path dropped
- *               it", so it is never called down
- *
- * `health` is the body the box sent, on the three outcomes where one arrived, because "usable" is a different
- * question in different entries (`workerIsUsable` counts a worker predating the `ready` field as usable; the
- * measurement guard wants `ready: true`) and this module does not choose for them.
- */
-export type Probe = { outcome: "ready", health: any } | { outcome: "busy", health: any } | { outcome: "not-ready", reason: string, health: any } | { outcome: "refused", message: string } | { outcome: "no-answer", message: string, timedOut: boolean };
+import type { AnsweredProbe, DescribeProbeOptions, Probe, ProbeAnswer, ProbeHealthOptions } from "./probe-outcome.types.ts";
 import { requestJson } from "./worker-http.ts";
+import type { WorkerBody } from "./worker-http.types.ts";
 
-export type ProbeRequest = typeof requestJson;
+export type { Probe, ProbeRequest } from "./probe-outcome.types.ts";
 
 /**
  * THE PER-PROBE TIMEOUT, WITH ITS READING. A probe that outlives it is UNKNOWN, never "down", so this number
@@ -50,27 +25,47 @@ export type ProbeRequest = typeof requestJson;
 export const WORKER_PROBE_TIMEOUT_MS = 12_000;
 
 /**
- * @param {string} worker the worker's base URL
- * @param {{ timeoutMs?: number, request?: ProbeRequest }} [options]
- * @returns {Promise<Probe>}
+ * Ask a worker for `/health` once, and say which of the five outcomes it was.
+ *
+ * @param worker the worker's base URL
+ * @param [options] how to ask
+ * @param options.timeoutMs how long the box has to answer
+ * @param options.request the HTTP client, replaced by tests
+ * @returns
  */
-export async function probeHealth(worker: string, { timeoutMs = WORKER_PROBE_TIMEOUT_MS, request = requestJson }: { timeoutMs?: number; request?: ProbeRequest; } = {}): Promise<Probe> {
-  let response;
+export async function probeHealth(worker: string, { timeoutMs = WORKER_PROBE_TIMEOUT_MS, request = requestJson }: ProbeHealthOptions = {}): Promise<Probe> {
   try {
-    response = await request(`${worker.replace(/\/$/, "")}/health`, { timeoutMs });
+    return answeredProbe(await request(`${worker.replace(/\/$/, "")}/health`, { timeoutMs }));
   } catch (error) {
-    const { code, message } = (error as NodeJS.ErrnoException);
-    // `message` is EMPTY for a raw ECONNREFUSED on this Node version, so it falls back to the code.
-    if (code === "ECONNREFUSED") return { outcome: "refused", message: message || code };
-    return { outcome: "no-answer", timedOut: code === "ETIMEDOUT",
-      message: `${code ? `${code}: ` : ""}${message}` };
+    return unansweredProbe(error as NodeJS.ErrnoException);
   }
-  const health = response.json;
+}
+
+/**
+ * The outcome of a request that got no answer. `message` is EMPTY for a raw ECONNREFUSED on this Node
+ * version, so it falls back to the code.
+ *
+ * @param error what the request threw
+ */
+function unansweredProbe(error: NodeJS.ErrnoException): Probe {
+  const { code, message } = error;
+  if (code === "ECONNREFUSED") return { outcome: "refused", message: message || code };
+  return { outcome: "no-answer", timedOut: code === "ETIMEDOUT",
+    message: `${code ? `${code}: ` : ""}${message}` };
+}
+
+/**
+ * The outcome of a `response` the box sent.
+ *
+ * @param response what `/health` answered
+ */
+function answeredProbe(response: ProbeAnswer): Probe {
+  const health = response.json as WorkerBody | undefined;
   if (!response.ok) return { outcome: "not-ready", reason: `/health answered HTTP ${response.status}`, health };
   if (health?.busy === true) return { outcome: "busy", health };
   if (health?.ready === true) return { outcome: "ready", health };
   return { outcome: "not-ready", health,
-    reason: response.json?.reason ?? "/health answered without `ready: true` and without a reason" };
+    reason: health?.reason ?? "/health answered without `ready: true` and without a reason" };
 }
 
 /** How to wake a box from a checkout of control, which holds `fleet:wake`. The published entries do not do it themselves. */
@@ -81,19 +76,39 @@ export const WAKE_HINT = "If it is a fleet box that has gone to sleep, wake it f
  * One sentence per outcome, in the words of what was OBSERVED. Only `refused`, `not-ready` and `busy` say the box is
  * up, because only those are things the box itself said; a silent probe says "did not answer" and never "down".
  *
- * @param {Probe} probe
- * @param {{ worker: string, timeoutMs?: number }} about
- * @returns {string}
+ * @param probe what `probeHealth` returned
+ * @param options how to word it
+ * @param options.worker the worker the sentence is about
+ * @param options.timeoutMs the wait named when the box did not answer in it
+ * @returns
  */
-export function describeProbe(probe: Probe, { worker, timeoutMs = WORKER_PROBE_TIMEOUT_MS }: { worker: string; timeoutMs?: number; }): string {
-  switch (probe.outcome) {
-    case "ready": return `${worker} answered and is ready.`;
-    case "busy": return `${worker} is up and busy with a capture.`;
-    case "not-ready": return `${worker} is up and answered, but it says it is not ready: ${probe.reason}.`;
-    case "refused": return `${worker} refused the connection (${probe.message}): the machine is up and the worker `
+export function describeProbe(probe: Probe, { worker, timeoutMs = WORKER_PROBE_TIMEOUT_MS }: DescribeProbeOptions): string {
+  if (probe.outcome === "refused") {
+    return `${worker} refused the connection (${probe.message}): the machine is up and the worker `
       + "is not listening. Waking it will not help; start the worker on it.";
-    case "no-answer": return `${worker} did not answer${probe.timedOut ? ` within ${timeoutMs / 1000} s` : ""} `
+  }
+  if (probe.outcome === "no-answer") {
+    return `${worker} did not answer${probe.timedOut ? ` within ${timeoutMs / 1000} s` : ""} `
       + `(${probe.message}). That does not say it is off: it may be asleep, slow, or not reachable from here. ${WAKE_HINT}`;
-    default: throw new Error(`unknown probe outcome: ${JSON.stringify(probe)}`);
+  }
+  return describeAnswer(probe, worker);
+}
+
+/**
+ * The sentence for a box that answered.
+ *
+ * @param probe one of the three outcomes with a body
+ * @param worker the worker the sentence is about
+ */
+function describeAnswer(probe: AnsweredProbe, worker: string): string {
+  switch (probe.outcome) {
+    case "ready": { return `${worker} answered and is ready.`;
+    }
+    case "busy": { return `${worker} is up and busy with a capture.`;
+    }
+    case "not-ready": { return `${worker} is up and answered, but it says it is not ready: ${probe.reason}.`;
+    }
+    default: { throw new Error(`unknown probe outcome: ${JSON.stringify(probe)}`);
+    }
   }
 }

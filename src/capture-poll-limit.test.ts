@@ -5,84 +5,116 @@
  * box that has gone; `Infinity` leaves the operation's own deadline as the only way to give up, for a
  * caller that would rather wait than abandon a capture the worker is still running (A11-651).
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer, type Server, type ServerResponse } from "node:http";
-import { AddressInfo } from "node:net";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
+import { test } from "node:test";
 
 import { captureTolerantly } from "./capture-client.ts";
+import type { AnswerPoll, WithCode, WithTranscript, WorkerOptions, WorkerUse } from "./capture-poll-limit.test.types.ts";
 
-const json = (res: ServerResponse, status: number, value: unknown) => {
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(value));
+const json = (response: ServerResponse, status: number, value: unknown) => {
+  response.writeHead(status, { "content-type": "application/json" });
+  response.end(JSON.stringify(value));
 };
 
-/** A worker that accepts the capture, drops its first `drops` polls, then answers (or never answers). */
-async function worker({ drops, hang = false }: { drops: number; hang?: boolean }) {
+/** Run `use` against a fake worker built from `options`, and close it whatever happens. */
+async function withWorker(options: WorkerOptions, use: WorkerUse) {
+  const fake = await worker(options);
+  try {
+    await use(fake.url, fake.polls);
+  } finally { await fake.close(); }
+}
+
+/**
+ * A worker that accepts the capture, drops its first `drops` polls, then answers. With `hang` it never answers
+ * a poll: the poll's own timeout is what ends it.
+ */
+async function worker({ drops, hang = false }: WorkerOptions) {
   let polls = 0;
-  const sockets = new Set<import("node:net").Socket>();
-  const s: Server = createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
-      if (req.url === "/capture") return json(res, 202, { state: "running" });
-      polls += 1;
-      if (hang) return; // never answers: the poll's own timeout is what ends it
-      if (polls <= drops) return res.destroy();
-      json(res, 200, { transcript: ["captured after dropped polls"] });
-    });
+  const answerPoll = (response: ServerResponse) => {
+    polls += 1;
+    if (hang) return;
+    if (polls <= drops) return response.destroy();
+    json(response, 200, { transcript: ["captured after dropped polls"] });
+  };
+  const server: Server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => route(request, response, answerPoll));
   });
-  s.on("connection", (socket) => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  const sockets = trackSockets(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
-    url: `http://127.0.0.1:${(s.address() as AddressInfo).port}`,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     polls: () => polls,
-    close: () => new Promise<void>((r) => { for (const k of sockets) k.destroy(); s.close(() => r()); }),
+    close: () => closeAll(server, sockets),
   };
 }
 
-// Each dropped poll costs one 2 s poll interval, so six of them take about 12 s.
+function closeAll(server: Server, sockets: Set<Socket>) {
+  return new Promise<void>((resolve) => {
+    for (const socket of sockets) socket.destroy();
+    server.close(() => resolve());
+  });
+}
+
+function trackSockets(server: Server) {
+  const sockets = new Set<Socket>();
+  server.on("connection", (socket) => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+  return sockets;
+}
+
+function route(request: IncomingMessage, response: ServerResponse, answerPoll: AnswerPoll) {
+  if (request.url === "/capture") return json(response, 202, { state: "running" });
+  answerPoll(response);
+}
+
+/** Each dropped poll costs one 2 s poll interval, so six of them take about 12 s. */
 const SLOW = { timeout: 60_000 };
 
 test("pollFailureLimit: Infinity retries six failed polls and returns the capture", SLOW, async () => {
-  const w = await worker({ drops: 6 });
-  try {
+  await withWorker({ drops: 6 }, async (url, polls) => {
     const result = await captureTolerantly({
-      worker: w.url, body: { url: "http://x/" }, timeoutMs: 40_000, pollFailureLimit: Infinity });
+      worker: url, body: { url: "http://x/" }, timeoutMs: 40_000, pollFailureLimit: Infinity });
     assert.equal(result.status, 200);
-    assert.deepEqual((result.json as { transcript: string[] }).transcript, ["captured after dropped polls"]);
-    assert.equal(w.polls(), 7, "six dropped polls, then the answer");
-  } finally { await w.close(); }
+    assert.deepEqual((result.json as WithTranscript).transcript, ["captured after dropped polls"]);
+    assert.equal(polls(), 7, "six dropped polls, then the answer");
+  });
 });
+
+/** The rejection `error` when the poll failures, not the deadline, ended the wait. */
+function assertPollError(error: Error & WithCode) {
+  assert.doesNotMatch(error.message, /did not finish within/, "a poll error, not the deadline");
+  return true;
+}
 
 test("the default limit still gives up after 5 failed polls", SLOW, async () => {
-  const w = await worker({ drops: 6 });
-  try {
+  await withWorker({ drops: 6 }, async (url, polls) => {
     await assert.rejects(
-      () => captureTolerantly({ worker: w.url, body: { url: "http://x/" }, timeoutMs: 40_000 }),
-      (error: Error & { code?: string }) => {
-        assert.doesNotMatch(error.message, /did not finish within/, "a poll error, not the deadline");
-        return true;
-      });
-    assert.equal(w.polls(), 5, "gave up on the fifth failure, before the sixth poll that would have answered");
-  } finally { await w.close(); }
+      () => captureTolerantly({ worker: url, body: { url: "http://x/" }, timeoutMs: 40_000 }),
+      assertPollError);
+    assert.equal(polls(), 5, "gave up on the fifth failure, before the sixth poll that would have answered");
+  });
 });
 
+/** The rejection `error` when the deadline ended the wait. */
+function assertDeadline(error: Error & WithCode) {
+  assert.equal(error.code, "ETIMEDOUT");
+  assert.match(error.message, /did not finish within 5000 ms/);
+  return true;
+}
+
 test("a worker that never answers is abandoned at the deadline, not by a poll error", SLOW, async () => {
-  const w = await worker({ drops: 0, hang: true });
-  try {
+  await withWorker({ drops: 0, hang: true }, async (url) => {
     await assert.rejects(
       () => captureTolerantly({
-        worker: w.url, body: { url: "http://x/" }, timeoutMs: 5_000, pollFailureLimit: Infinity }),
-      (error: Error & { code?: string }) => {
-        assert.equal(error.code, "ETIMEDOUT");
-        assert.match(error.message, /did not finish within 5000 ms/);
-        return true;
-      });
-  } finally { await w.close(); }
+        worker: url, body: { url: "http://x/" }, timeoutMs: 5000, pollFailureLimit: Infinity }),
+      assertDeadline);
+  });
 });
 
 test("a pollFailureLimit below 1 or NaN is refused, not left to throw undefined mid-poll", async () => {
-  for (const bad of [0, -1, Number.NaN]) {
+  for (const bad of [0, -1, NaN]) {
     await assert.rejects(
       () => captureTolerantly({ worker: "http://127.0.0.1:1", body: {}, pollFailureLimit: bad }),
       RangeError);

@@ -11,9 +11,9 @@
  * record of that happening.
  */
 export {
-  DEFAULT_WORKER, isAfterRun, leaseWorker, leaseWorkerPool, hostAddressForWorker, guestReachableUrl,
-} from "./local-vm.js";
-export type { AfterRun, WorkerLease, PoolLease } from "./local-vm.js";
+  DEFAULT_WORKER, guestReachableUrl,
+hostAddressForWorker, isAfterRun, leaseWorker, leaseWorkerPool, } from "./local-vm.js";
+export type { AfterRun, PoolLease, WorkerLease } from "./local-vm.types.js";
 
 import { fleetScriptPaths as scriptPaths } from "./fleet-scripts.ts";
 
@@ -27,4 +27,3 @@ import { fleetScriptPaths as scriptPaths } from "./fleet-scripts.ts";
 export function fleetScriptPaths(): Record<string, string> {
   return scriptPaths();
 }
-

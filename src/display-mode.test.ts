@@ -1,4 +1,3 @@
-// Relocated from control/src/fleet-layer/display-mode.test.ts by a11ign#5350 (the fleet-owned half).
 /**
  * THE `set-display-mode.ps1` SOURCE TESTS.
  *
@@ -10,13 +9,55 @@
  *
  * What stays with the Ansible role's owner: the tests that read `defaults/main.yml`, `display.yml` and
  * `tasks.yml`, and the ones that run the script under a real PowerShell through `display-mode-harness.ps1`.
+ *
+ * Why the script is held to each of these:
+ * - The split has a control of its own: without it, a split that silently returned "" would make each `doesNotMatch` pass for
+ *   the wrong reason.
+ * - The device name (#1955, measured on a11y-worker-2 on 2026-09-22): `EnumDisplaySettingsW($null, CURRENT)` -> False,
+ *   `EnumDisplaySettingsW('\\.\DISPLAY1', CURRENT)` -> True, 1024x768. PowerShell binds `$null` to a `string` parameter as
+ *   `[string]::Empty`, so what that establishes is that an EMPTY-named call refuses. A regression to `$null` reintroduces a
+ *   failure that took a ten-host play and three probe rounds to separate from the session, desktop, driver and struct layout.
+ * - `ChangeDisplaySettings` (no Ex) has no device-name parameter, so it always acts on the default device.
+ * - The read-back: on workers 7-11 `ChangeDisplaySettingsEx` returned -2 while the desktop stayed at 640x480, and a script that
+ *   trusted a return code would have reported a mode it had not set. Deleting the whole read-back was once green.
+ * - The context (#1955, done-when 1): one sentence could not tell apart "session 0", "session 1 with no display" and "the right
+ *   desktop and the call refused". Each probe is asserted as a declaration AND a call, because the bare word is satisfied by its
+ *   own `DllImport` line. `GetSystemMetrics` answers three separate questions, so it is pinned per index: with one assertion,
+ *   deleting one of them left `screen=x768` and nobody the wiser.
+ * - The positive control for an empty enumeration (#1968): "no display adapters" and "this function refuses a nameless call"
+ *   look alike. `Screen.AllScreens` and the named `EnumDisplaySettingsW` are a different API, so the control has to be this
+ *   same function given a device name. The second finding is still unmeasured: every refusal on record was EMPTY-named.
+ * - `[ref]`: in PowerShell everything a function writes JOINS ITS RETURN VALUE. An earlier draft wrote its failure with
+ *   `Write-Output` and returned `$null`, so the caller's `$deviceName` held the sentence, the failure branch never ran, and the
+ *   script asked for the mode of a device called "context: MonitorFromPoint found no primary monitor".
+ * - Exit 1 on a mismatch: split out of control's logon-task test. `powershell.exe -Command` ends 0 unless the script signals.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import type { AssertNativeCallApi, ScriptPartsResult } from "./display-mode.test.types.ts";
 
 const SET_DISPLAY_MODE_SCRIPT = readFileSync(
-  new URL("./provisioning/set-display-mode.ps1", import.meta.url), "utf8");
+  new URL("provisioning/set-display-mode.ps1", import.meta.url), "utf8");
+
+/**
+ * An API is USED only where it is both declared in the P/Invoke block and invoked in the PowerShell.
+ *
+ * The call pattern is `[A11yDisplay.NativeMethods]::<name>(`, which no comment and no declaration can
+ * satisfy -- that prefix appears at call sites and nowhere else. The two names in `api`, `declaredAs` and `calledAs`, are separate
+ * because they are not always the same word: `GetMonitorInfoW` is the `EntryPoint`, `GetMonitorInfo` is
+ * what the script calls, and an assertion on the entry point alone left every call site unpinned.
+ */
+function assertNativeCall(api: AssertNativeCallApi): void {
+  const { declarations, body } = scriptParts();
+  assert.match(declarations,
+    new RegExp(String.raw`EntryPoint = "${api.declaredAs}"|extern [^\n]*\b${api.declaredAs}\(`),
+    `set-display-mode.ps1 no longer DECLARES ${api.declaredAs} -- ${api.why}`);
+  assert.match(body, new RegExp(String.raw`\[A11yDisplay\.NativeMethods\]::${api.calledAs}\(`),
+    `set-display-mode.ps1 declares ${api.declaredAs} but no longer CALLS ${api.calledAs} anywhere in its `
+    + `executable body -- ${api.why}`);
+}
 
 /**
  * The script split into the two halves a mutation can tell apart, because the raw file cannot.
@@ -31,41 +72,20 @@ const SET_DISPLAY_MODE_SCRIPT = readFileSync(
  * actually runs, with that block and every comment line removed. An API now has to be DECLARED in the
  * first and CALLED in the second, and deleting either line ALONE is red.
  */
-function scriptParts(): { declarations: string; body: string } {
+function scriptParts(): ScriptPartsResult {
   const declarations = /Add-Type -TypeDefinition '([\s\S]*?)'/.exec(SET_DISPLAY_MODE_SCRIPT)?.[1];
   assert.ok(declarations,
     "set-display-mode.ps1 no longer has an `Add-Type -TypeDefinition '...'` block -- this split examines "
     + "nothing, and every assertion built on it would be vacuously true");
   const body = SET_DISPLAY_MODE_SCRIPT
-    .replace(declarations!, "")
+    .replace(declarations, "")
     .split("\n")
     .filter((line) => !/^\s*#/.test(line))
     .join("\n");
-  return { declarations: declarations!, body };
-}
-
-/**
- * An API is USED only where it is both declared in the P/Invoke block and invoked in the PowerShell.
- *
- * The call pattern is `[A11yDisplay.NativeMethods]::<name>(`, which no comment and no declaration can
- * satisfy -- that prefix appears at call sites and nowhere else. `declaredAs` and `calledAs` are separate
- * because they are not always the same word: `GetMonitorInfoW` is the `EntryPoint`, `GetMonitorInfo` is
- * what the script calls, and an assertion on the entry point alone left every call site unpinned.
- */
-function assertNativeCall(api: { declaredAs: string; calledAs: string; why: string }): void {
-  const { declarations, body } = scriptParts();
-  assert.match(declarations,
-    new RegExp(`EntryPoint = "${api.declaredAs}"|extern [^\\n]*\\b${api.declaredAs}\\(`),
-    `set-display-mode.ps1 no longer DECLARES ${api.declaredAs} -- ${api.why}`);
-  assert.match(body, new RegExp(`\\[A11yDisplay\\.NativeMethods\\]::${api.calledAs}\\(`),
-    `set-display-mode.ps1 declares ${api.declaredAs} but no longer CALLS ${api.calledAs} anywhere in its `
-    + `executable body -- ${api.why}`);
+  return { declarations, body };
 }
 
 test("the declarations/body split really separates them -- the control every assertion below rests on", () => {
-  // Without this, a split that silently returned "" would make each `doesNotMatch` below pass for the
-  // wrong reason and prove nothing at all. Each pair here is a fact that holds ONLY if the split worked:
-  // the thing is present in the whole file, and absent from the half that must not contain it.
   const { declarations, body } = scriptParts();
   assert.match(declarations, /DllImport/,
     "the declarations half must hold the P/Invoke declarations -- it is what `Add-Type` compiles");
@@ -90,13 +110,6 @@ test("set-display-mode.ps1 reads its width/height from the environment, never a 
 });
 
 test("set-display-mode.ps1 NAMES the display device, and never asks for the nameless default", () => {
-  // #1955, measured on a11y-worker-2 inside the interactive one-shot task on 2026-09-22:
-  // `EnumDisplaySettingsW($null, CURRENT)` -> False, `EnumDisplaySettingsW('\\.\DISPLAY1', CURRENT)` ->
-  // True, 1024x768. That `$null` never reached Windows as NULL -- PowerShell binds it to a `string`
-  // parameter as `[string]::Empty` -- so what those readings establish is that an EMPTY-named call
-  // refuses and a named one answers. A regression to `$null` here reintroduces a failure that took a
-  // ten-host play and three probe rounds to separate from the session, the desktop, the driver and the
-  // struct layout.
   assertNativeCall({
     declaredAs: "MonitorFromPoint", calledAs: "MonitorFromPoint",
     why: "it is what resolves the primary display, and display.yml's #1955 header records what happens "
@@ -117,8 +130,6 @@ test("set-display-mode.ps1 NAMES the display device, and never asks for the name
 });
 
 test("set-display-mode.ps1 changes the mode through ChangeDisplaySettingsEx, the form that takes a device name", () => {
-  // ChangeDisplaySettings (no Ex) has no device-name parameter at all, so it cannot express the fix
-  // above: it always acts on the default device, which is the thing this fleet refuses.
   assertNativeCall({
     declaredAs: "ChangeDisplaySettingsExW", calledAs: "ChangeDisplaySettingsEx",
     why: "it is the only form that takes a device name, and the mode write is the half of this script "
@@ -134,11 +145,6 @@ test("set-display-mode.ps1 changes the mode through ChangeDisplaySettingsEx, the
 });
 
 test("set-display-mode.ps1 READS THE MODE BACK after writing it, in the same process", () => {
-  // The same "read back or it didn't happen" rule policy.yml's own trailing verify task follows, and it
-  // is load-bearing here for a measured reason: on workers 7-11 ChangeDisplaySettingsEx returned -2 while
-  // the desktop stayed at 640x480, and a script that trusted a return code would have reported a mode it
-  // had not set. Found unpinned by the same mutation sweep that answered reviewer-2's blocker -- deleting
-  // the whole read-back was green, so it is asserted rather than left to the next reader to notice.
   const { body } = scriptParts();
   const after = body.slice(body.indexOf("$result = "));
   assert.match(after, /::EnumDisplaySettings\(\$deviceName/,
@@ -150,14 +156,6 @@ test("set-display-mode.ps1 READS THE MODE BACK after writing it, in the same pro
 });
 
 test("set-display-mode.ps1 reports the context a bare failure could not distinguish", () => {
-  // Done-when 1 of #1955. The old failure wrote one sentence, which could not tell apart "landed in
-  // session 0", "landed in session 1 with no display" and "reached the right desktop and the call
-  // refused" -- three causes in three different files. Each fact below is one of those discriminators,
-  // and dropping any of them puts the next fleet play back to buying one sentence for a ten-host run.
-  //
-  // Each P/Invoke probe is asserted as a declaration AND a call, for reviewer-2's blocker: matching the
-  // bare word left every one of these satisfied by its own `DllImport` line, so deleting the call that
-  // actually produces the reading was green.
   for (const probe of [
     {
       declaredAs: "GetProcessWindowStation", calledAs: "GetProcessWindowStation",
@@ -181,9 +179,6 @@ test("set-display-mode.ps1 reports the context a bare failure could not distingu
   }
 
   const { body } = scriptParts();
-  // GetSystemMetrics is asked THREE questions and each is a separate fact, so it is pinned per index
-  // rather than per call: with one assertion for the function, deleting any single one of the three left
-  // the other two matching and the mutant green, reporting `screen=x768` and nobody the wiser.
   for (const metric of ["$SM_CXSCREEN", "$SM_CYSCREEN", "$SM_CMONITORS"]) {
     assert.match(body, new RegExp(`::GetSystemMetrics\\(\\${metric}\\)`),
       `set-display-mode.ps1 no longer reads ${metric} -- screen width, screen height and monitor COUNT `
@@ -201,14 +196,6 @@ test("set-display-mode.ps1 reports the context a bare failure could not distingu
 });
 
 test("Write-DisplayDevices runs a SAME-API positive control before claiming the population is empty", () => {
-  // reviewer-2's second blocker on #1968. `EnumDisplayDevices(NULL, 0)` returning False at index 0 is two
-  // findings wearing one face -- "this desktop has no display adapters" and "this function refuses a
-  // nameless call here" -- and the script claimed the second while measuring only the first. (The second
-  // is still unmeasured: every EnumDisplaySettings refusal on record was EMPTY-named, not nameless, so
-  // the reading that would settle it has never been taken. See the script's header.) `Screen.AllScreens` and the named `EnumDisplaySettingsW` are a DIFFERENT
-  // API answering a different question, so neither can settle it; the control has to be this same
-  // function given a device name. This is CLAUDE.md's own rule -- an emptiness assertion names where its
-  // positive control lives -- applied to a diagnostic rather than to a test.
   const { body } = scriptParts();
   assert.match(body, /Get-EnumeratedDevices -Device \(\[NullString\]::Value\)/,
     "the NULL arm is gone: it is the reading the whole row turns on");
@@ -232,19 +219,13 @@ test("Write-DisplayDevices runs a SAME-API positive control before claiming the 
 });
 
 test("Get-PrimaryDisplayName reports its refusal through [ref], never by writing it", () => {
-  // In PowerShell everything a function writes JOINS ITS RETURN VALUE. An earlier draft of this script
-  // wrote its failure line with Write-Output and returned $null: the caller's `$deviceName` held the
-  // diagnostic sentence, `-not $deviceName` was therefore false, the failure branch never ran, and the
-  // message was never printed either -- the script went on to ask for the mode of a device called
-  // "context: MonitorFromPoint found no primary monitor". A function that both reports and returns can do
-  // neither here, and the trap is invisible at the diff.
   const { body } = scriptParts();
   const resolver = /function Get-PrimaryDisplayName \{[\s\S]*?\n\}/.exec(body)?.[0];
   assert.ok(resolver, "Get-PrimaryDisplayName is gone from set-display-mode.ps1");
-  assert.doesNotMatch(resolver!, /Write-Output/,
+  assert.doesNotMatch(resolver, /Write-Output/,
     "Get-PrimaryDisplayName must not Write-Output: its output IS its return value, so a printed line "
     + "comes back to the caller as the device name and the caller's own failure check never fires");
-  assert.match(resolver!, /\$Reason\.Value = /,
+  assert.match(resolver, /\$Reason\.Value = /,
     "positive control for the line above -- the refusal has to be reported SOMEHOW, and [ref] $Reason is "
     + "the way that does not collide with the return value");
   assert.match(body, /Get-PrimaryDisplayName -Reason \(\[ref\] \$\w+\)/,
@@ -252,8 +233,6 @@ test("Get-PrimaryDisplayName reports its refusal through [ref], never by writing
 });
 
 test("the script's read-back exits 1 on a mismatch, so a caller can surface the failure", () => {
-  // Split out of control's logon-task test, whose other assertions read tasks.yml: `powershell.exe -Command`
-  // ends 0 unless the script signals, so a task can only surface what the script's own exit code says.
   const { body } = scriptParts();
   assert.match(body, /dmPelsWidth -ne \$Width -or [^\n]*dmPelsHeight -ne \$Height\)\s*\{[^}]*exit 1/,
     "the script's read-back must exit 1 on a mismatch -- the task can only surface what the script signals");

@@ -1,22 +1,28 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import test from "node:test";
+
+import { compareCodeUnits } from "./lib/compare-code-units.ts";
 import { sourceFiles } from "./source-walk.ts";
+import type { WithTreeCheck } from "./source-walk.types.ts";
 
 /**
  * `sourceFiles` lists what is on DISK, not what git tracks, so a directory some other test plants and removes
  * while the suite runs is listed and then read after it is gone: `mjs-parses.test.ts` failed `pnpm run verify`
  * with ENOENT on `packages/lab/.corpus-backup-mutation-*` (#3337, after #2876 and #1919). `.gitignore` cannot
  * help a walker that reads the filesystem, so the walker skips dot-directories the way git would.
+ *
+ * @param files the paths to plant under a fresh root
+ * @param check what to assert about that root
  */
-function withTree(files: string[], check: (root: string) => void) {
+function withTree(files: string[], check: WithTreeCheck) {
   const root = mkdtempSync(join(tmpdir(), "source-walk-"));
   try {
-    for (const rel of files) {
-      mkdirSync(join(root, rel, ".."), { recursive: true });
-      writeFileSync(join(root, rel), "export {};\n");
+    for (const relativePath of files) {
+      mkdirSync(join(root, relativePath, ".."), { recursive: true });
+      writeFileSync(join(root, relativePath), "export {};\n");
     }
     check(root);
   } finally {
@@ -24,7 +30,7 @@ function withTree(files: string[], check: (root: string) => void) {
   }
 }
 
-const listed = (root: string) => (sourceFiles({ root }) as Array<[string, string]>).map(([rel]) => rel).sort();
+const listed = (root: string) => (sourceFiles({ root }) as Array<[string, string]>).map(([relativePath]) => relativePath).toSorted(compareCodeUnits);
 
 test("a dot-directory holding a .mjs is not listed (#3337)", () => {
   withTree(["lab/real.mjs", "lab/.corpus-backup-mutation-KAV69H/corpus-backup.mjs"], (root) => {

@@ -6,10 +6,14 @@
  * read as the SAME value and `fleet:status` called the fleet consistent. `windowsBuild` carries the revision. It is
  * REPORTED, not gated: it must not be in `MUST_MATCH` until the worker ships it and the fleet converges, because it
  * would read `unchecked` on every box and refuse every capture.
+ *
+ * An unreadable build is still named as drift so that it is visible, but only in the channel that gates nothing.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MUST_MATCH, REPORTED_ONLY, describeReportedOnly, fleetConsistency, type Guest } from "./fleet-consistency.ts";
+import { test } from "node:test";
+
+import { describeReportedOnly, fleetConsistency, MUST_MATCH, REPORTED_ONLY } from "./fleet-consistency.ts";
+import type { Guest } from "./fleet-consistency.types.ts";
 
 const WINDOWS_VERSION = "Microsoft Windows 11 Pro 10.0.26100";
 const guest = (worker: string, environment: Record<string, unknown>): Guest => ({ worker, environment });
@@ -25,7 +29,7 @@ test("two guests with the same windowsVersion and different UBRs drift on window
   assert.deepEqual(drift?.values, { "http://10.0.0.2:8765": "26100.4652", "http://10.0.0.3:8765": "26100.4946" });
   assert.equal(verdict.consistent, true, "windowsBuild is reported, not a gate");
   assert.deepEqual(verdict.mismatches, []);
-  assert.ok(!verdict.fields.coverage.some((row) => row.field === "windowsBuild"), "a gate's coverage row would refuse captures");
+  assert.ok(verdict.fields.coverage.every((row) => row.field !== "windowsBuild"), "a gate's coverage row would refuse captures");
   assert.match(describeReportedOnly(verdict.reportedOnly).join("\n"), /windowsBuild: \.2=26100\.4652 \.3=26100\.4946/);
 });
 
@@ -51,7 +55,6 @@ test("an unreadable build (\"unknown\") is not a mismatch against a real value, 
   ]);
   assert.equal(verdict.consistent, true);
   assert.deepEqual(verdict.mismatches, []);
-  // Named as drift so it is visible, but only in the channel that gates nothing.
   assert.equal(verdict.reportedOnly.find((d) => d.field === "windowsBuild")?.state, "drifted");
 });
 
@@ -70,5 +73,5 @@ test("windowsBuild is in REPORTED_ONLY and not in MUST_MATCH, and names its exit
   const entry = REPORTED_ONLY.find(({ path }) => path === "windowsBuild");
   assert.ok(entry, "windowsBuild is not in REPORTED_ONLY");
   assert.match(entry.why, /graduates to MUST_MATCH/, "a reported-only field needs its exit named");
-  assert.ok(!MUST_MATCH.some(({ path }) => path === "windowsBuild"), "gating it here would read unchecked on every box");
+  assert.ok(MUST_MATCH.every(({ path }) => path !== "windowsBuild"), "gating it here would read unchecked on every box");
 });

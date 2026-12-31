@@ -44,65 +44,53 @@
  * dispatching to the lab, it could not import this file. `code-drift.mjs` is the part of this file with no
  * opinion about what "expected" means: it takes the hash as a parameter, imports nothing but
  * `node:child_process`, and is safe from both places. This file supplies the one thing only it can compute.
+ *
+ * The subpath is also the shape already in use for the same reason (`@a11ign/screenreader-fleet/worker-http`). The hasher module
+ * (`code-version.ts` in the worker repository, built to `dist/code-version.mjs` in the package) imports nothing but node stdlib
+ * and `worker-files`, which is why it is safe and why it is its own module. Still the ONE hasher: the subpath is the same
+ * function.
+ *
+ * The comparison is re-exported rather than duplicated: existing callers (`capture-real-pages.mjs`,
+ * `capture-screenreader-dataset.mjs`, this module's own test) import it from here, and moving it to `code-drift.mjs` must not
+ * become a second place either has to be found.
  */
-import { codeDrift, describeCodeDrift, describeEmptyPool, readWorkerCode, remedyLines,
-  workerSourceDirty, assertWorkersServe } from "./code-drift.ts";
-
-// A SUBPATH export, not a deep relative path: `../../nvda-worker/src/...` drags those .mjs files into
-// worker-fleet's tsc project and the build dies with TS5055 "would overwrite input file". The subpath is
-// also the shape already in use for the same reason -- `@a11ign/screenreader-fleet/worker-http`.
-// The hasher module (`code-version.ts` in the worker repository, built to `dist/code-version.mjs` in the package) imports nothing
-// but node stdlib and `worker-files`, which is why it is safe and why it is its own module. Still the ONE hasher: the subpath is
-// the same function.
-import { codeVersion, workerSourceDir } from "@a11ign/screenreader-worker/code-version";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { codeVersion, workerSourceDir } from "@a11ign/screenreader-worker/code-version";
+
+import { assertWorkersServe } from "./code-drift.ts";
+import type { AssertFleetRunsThisCheckoutOptions, LayerCloneResult, ResolveExpectedWorkerCodeOptions, ResolveExpectedWorkerCodeResult, WithAbsent } from "./worker-code-check.types.ts";
+
+export { codeDrift, describeCodeDrift, describeEmptyPool, readWorkerCode, remedyLines, workerSourceDirty } from "./code-drift.ts";
+
 /** The layer `layers.json` declares for the worker, which is what `layerCodeVersion("nvda-worker")` asks for on the deploy side. */
 const NVDA_WORKER_LAYER = "nvda-worker";
-
-/**
- * Where the layer's CLONE is, or why there is none: the checkout's own `packages/control/layers.json` names it.
- *
- * `packages/control/layer-checkouts.mjs` is the deploy's and the lab's reader of that manifest, and it cannot be imported from here
- * (`@a11ign/control` is never published), so this reads the same FILE and applies the same rule: a layer's directory is
- * `<checkout root>/<declared path>`. The root is an argument, defaulting to the cwd, which is the checkout for every `pnpm`/`npm`
- * script and which a caller that knows better passes in. NOT a path relative to this module: the package lives in `node_modules`.
- *
- * "No clone" is an ANSWER, not an error (the installed copy then stands in, and the caller says so); a manifest that is there and
- * cannot be parsed, or a clone that is there and cannot hash, is an error, because answering with the other tree is the silent wrong
- * reading this exists to remove.
- *
- * @param {string} checkoutRoot
- * @returns {{ dir: string } | { absent: string }}
- */
-function layerClone(checkoutRoot: string): { dir: string; } | { absent: string; } {
-  const manifestPath = join(checkoutRoot, "packages", "control", "layers.json");
-  if (!existsSync(manifestPath)) return { absent: `no packages/control/layers.json under ${checkoutRoot}` };
-  const layer = JSON.parse(readFileSync(manifestPath, "utf8")).layers?.[NVDA_WORKER_LAYER];
-  if (!layer?.path) return { absent: `${manifestPath} does not declare "${NVDA_WORKER_LAYER}"` };
-  const dir = resolve(checkoutRoot, layer.path);
-  return existsSync(dir) ? { dir } : { absent: `no layer clone at ${dir}` };
-}
 
 /** The clone's hasher, newest form first: `@a11ign/screenreader-worker` 0.9.0 ships `code-version.ts` and no `.mjs`. */
 const CLONE_HASHER_EXTENSIONS = ["ts", "mjs"];
 
 /**
- * The clone's own hasher module under `sourceDir`, the `.ts` before the `.mjs`.
+ * Refuse to capture with a fleet that is not running this checkout.
  *
- * The `.mjs` stays as a fallback because `--layer-ref` deploys a guest at ANY layer sha, and a sha from before the worker moved to
- * TypeScript has only the `.mjs`; refusing it would turn a guest that is correctly deployed into a check that throws. A clone with
- * NEITHER is refused here, by name, rather than answered for by the installed copy (the silent wrong reading `layerClone` explains).
+ * Called at the boundary of every capture entry point, for the reason `assertWorkerUrl` is: the
+ * alternative is discovering it in the evidence weeks later, where a stale worker looks like a page that
+ * changed. **Both entry points, not one** — a remedy that reaches one of several paths is the shape this
+ * repo has paid for three times over (`anchorToTop`, `ensureSpeechChannel`, `waitForAnnouncement`), and
+ * `capture-preflight.test.ts` pins that both call it.
+ *
+ * A thin wrapper over `assertWorkersServe`, supplying the one thing only this file can compute: the hash.
+ *
+ * @param workers the URLs a capture is about to dispatch to
+ * @param options what `assertWorkersServe` takes, but for the source directory
+ * @param options.checkoutRoot where to look for the layer clone
  */
-function cloneHasherPath(sourceDir: string): string {
-  const candidates = CLONE_HASHER_EXTENSIONS.map((extension) => join(sourceDir, `code-version.${extension}`));
-  const found = candidates.find((candidate) => existsSync(candidate));
-  if (found === undefined) {
-    throw new Error(`the layer clone's src/ holds no hasher to ask for the expected worker code; looked for ${candidates.join(" or ")}`);
-  }
-  return found;
+export async function assertFleetRunsThisCheckout(workers: string[], options: AssertFleetRunsThisCheckoutOptions = {}) {
+  const { checkoutRoot, ...rest } = options;
+  const expected = await resolveExpectedWorkerCode({ checkoutRoot });
+  if (!options.allow) process.stdout.write(`Expected worker code ${expected.code}, from ${expected.note}.\n`);
+  return assertWorkersServe(expected.code, workers, { ...rest, sourceDir: expected.sourceDir });
 }
 
 /**
@@ -121,42 +109,59 @@ function cloneHasherPath(sourceDir: string): string {
  *
  * ASYNC because the clone's hasher can only be imported dynamically, as `layerCodeVersion` does.
  *
- * @param {{ checkoutRoot?: string }} [options]
- * @returns {Promise<{ code: string, source: "clone" | "installed", sourceDir: string, note: string }>}
+ * @param [options] where to look
+ * @param options.checkoutRoot the checkout whose `layers.json` names the clone
+ * @returns
  */
-export async function resolveExpectedWorkerCode({ checkoutRoot = process.cwd() }: { checkoutRoot?: string; } = {}): Promise<{ code: string; source: "clone" | "installed"; sourceDir: string; note: string; }> {
+export async function resolveExpectedWorkerCode({ checkoutRoot = process.cwd() }: ResolveExpectedWorkerCodeOptions = {}): Promise<ResolveExpectedWorkerCodeResult> {
   const clone = layerClone(checkoutRoot);
   if ("absent" in clone) {
     return { code: codeVersion(), source: "installed", sourceDir: workerSourceDir(),
       note: `the installed @a11ign/screenreader-worker (${clone.absent})` };
   }
-  const sourceDir = `${join(clone.dir, "src")}/`;
-  const hasher = await import(pathToFileURL(cloneHasherPath(sourceDir)).href);
-  return { code: hasher.codeVersion(sourceDir), source: "clone", sourceDir, note: `the layer clone at ${clone.dir}` };
+  const sourceDirectory = `${join(clone.dir, "src")}/`;
+  const hasher = await import(pathToFileURL(cloneHasherPath(sourceDirectory)).href);
+  return { code: hasher.codeVersion(sourceDirectory), source: "clone", sourceDir: sourceDirectory, note: `the layer clone at ${clone.dir}` };
 }
 
-// Re-exported rather than duplicated: existing callers (`capture-real-pages.mjs`,
-// `capture-screenreader-dataset.mjs`, and this module's own test) import these from here, and moving their
-// implementation to `code-drift.mjs` must not become a second place either has to be found.
-export { codeDrift, describeCodeDrift, describeEmptyPool, readWorkerCode, remedyLines, workerSourceDirty };
+/**
+ * Where the layer's CLONE is, or why there is none: the checkout's own `packages/control/layers.json` names it.
+ *
+ * `packages/control/layer-checkouts.mjs` is the deploy's and the lab's reader of that manifest, and it cannot be imported from here
+ * (`@a11ign/control` is never published), so this reads the same FILE and applies the same rule: a layer's directory is
+ * `<checkout root>/<declared path>`. The root is an argument, defaulting to the cwd, which is the checkout for every `pnpm`/`npm`
+ * script and which a caller that knows better passes in. NOT a path relative to this module: the package lives in `node_modules`.
+ *
+ * "No clone" is an ANSWER, not an error (the installed copy then stands in, and the caller says so); a manifest that is there and
+ * cannot be parsed, or a clone that is there and cannot hash, is an error, because answering with the other tree is the silent wrong
+ * reading this exists to remove.
+ *
+ * @param checkoutRoot the checkout to look in
+ * @returns
+ */
+function layerClone(checkoutRoot: string): LayerCloneResult | WithAbsent {
+  const manifestPath = join(checkoutRoot, "packages", "control", "layers.json");
+  if (!existsSync(manifestPath)) return { absent: `no packages/control/layers.json under ${checkoutRoot}` };
+  const layer = JSON.parse(readFileSync(manifestPath, "utf8")).layers?.[NVDA_WORKER_LAYER];
+  if (!layer?.path) return { absent: `${manifestPath} does not declare "${NVDA_WORKER_LAYER}"` };
+  const directory = resolve(checkoutRoot, layer.path);
+  return existsSync(directory) ? { dir: directory } : { absent: `no layer clone at ${directory}` };
+}
 
 /**
- * Refuse to capture with a fleet that is not running this checkout.
+ * The clone's own hasher module under `sourceDir`, the `.ts` before the `.mjs`.
  *
- * Called at the boundary of every capture entry point, for the reason `assertWorkerUrl` is: the
- * alternative is discovering it in the evidence weeks later, where a stale worker looks like a page that
- * changed. **Both entry points, not one** — a remedy that reaches one of several paths is the shape this
- * repo has paid for three times over (`anchorToTop`, `ensureSpeechChannel`, `waitForAnnouncement`), and
- * `capture-preflight.test.ts` pins that both call it.
+ * The `.mjs` stays as a fallback because `--layer-ref` deploys a guest at ANY layer sha, and a sha from before the worker moved to
+ * TypeScript has only the `.mjs`; refusing it would turn a guest that is correctly deployed into a check that throws. A clone with
+ * NEITHER is refused here, by name, rather than answered for by the installed copy (the silent wrong reading `layerClone` explains).
  *
- * A thin wrapper over `assertWorkersServe`, supplying the one thing only this file can compute: the hash.
- *
- * @param {string[]} workers
- * @param {{when?: string, allow?: boolean, read?: (url: string) => Promise<string|null>, bareMetalUrls?: string[], checkoutRoot?: string}} options
+ * @param sourceDirectory the clone's `src/`
  */
-export async function assertFleetRunsThisCheckout(workers: string[], options: { when?: string; allow?: boolean; read?: (url: string) => Promise<string | null>; bareMetalUrls?: string[]; checkoutRoot?: string; } = {}) {
-  const { checkoutRoot, ...rest } = options;
-  const expected = await resolveExpectedWorkerCode({ checkoutRoot });
-  if (!options.allow) process.stdout.write(`Expected worker code ${expected.code}, from ${expected.note}.\n`);
-  return assertWorkersServe(expected.code, workers, { ...rest, sourceDir: expected.sourceDir });
+function cloneHasherPath(sourceDirectory: string): string {
+  const candidates = CLONE_HASHER_EXTENSIONS.map((extension) => join(sourceDirectory, `code-version.${extension}`));
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (found === undefined) {
+    throw new Error(`the layer clone's src/ holds no hasher to ask for the expected worker code; looked for ${candidates.join(" or ")}`);
+  }
+  return found;
 }

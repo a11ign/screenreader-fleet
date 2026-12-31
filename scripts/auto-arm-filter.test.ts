@@ -1,11 +1,11 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const FILTER = fileURLToPath(new URL("../.github/auto-arm.jq", import.meta.url));
+import type { Pull } from "./auto-arm-filter.types.ts";
 
-type Pull = { number: number; isDraft: boolean; autoMergeRequest: object | null; labels: { name: string }[] };
+const FILTER = fileURLToPath(new URL("../.github/auto-arm.jq", import.meta.url));
 
 const plain = (number: number): Pull => ({ number, isDraft: false, autoMergeRequest: null, labels: [] });
 

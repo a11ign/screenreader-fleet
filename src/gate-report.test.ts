@@ -1,24 +1,20 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { test } from "node:test";
+
 import { formatReport, gateReportOf, judgeCapture, main } from "./gate-report.ts";
 
-// THE v0.22.5 SHAPE (A11-711): 126 of 130 captures skipped every structure sweep, came back with an empty `structure`, and still "agreed".
-// `good` is the baseline and `v0225` the candidate; both are small fetched-job directories laid out as `fleet job fetch <id> --to <dir>`
-// writes them. screenreader-worker's `structure-self-check` fixture is the same capture, so the two repositories can be read side by side.
+/**
+ * THE v0.22.5 SHAPE (A11-711): 126 of 130 captures skipped every structure sweep, came back with an empty `structure`, and still "agreed".
+ * `good` is the baseline and `v0225` the candidate; both are small fetched-job directories laid out as `fleet job fetch <id> --to <dir>`
+ * writes them. screenreader-worker's `structure-self-check` fixture is the same capture, so the two repositories can be read side by side.
+ */
 const FIXTURES = join(import.meta.dirname, "fixtures", "gate-report");
 const GOOD = join(FIXTURES, "good", "fj-good");
 const V0225 = join(FIXTURES, "v0225", "fj-v0225");
 const read = (path: string) => readFileSync(path, "utf8");
-
-function run(argv: string[]) {
-  let out = "";
-  let err = "";
-  const code = main(argv, (text) => { out += text; }, (text) => { err += text; }, read);
-  return { code, out, err };
-}
 
 test("the baseline job is correct, and its failed manifest entry is counted", () => {
   const report = gateReportOf({ dir: GOOD, read });
@@ -49,17 +45,28 @@ test("a capture whose census failed is not counted as having structure, so an em
   assert.equal(judgeCapture({ structure: {} }).emptyWithStructure, false, "no census at all is unknown too");
 });
 
-test("--baseline prints both columns and never changes the verdict", () => {
+/**
+ * A baseline that itself has the defect must not excuse a good candidate.
+ */
+function printsBothColumns() {
   const { code, out } = run([`--dir=${V0225}`, `--baseline=${GOOD}`]);
   assert.equal(code, 1);
   assert.match(out, /allSweepsSkipped\s+1\s+baseline\s+0/);
   assert.match(out, /emptyWithStructure\s+2\s+baseline\s+0/);
   assert.match(out, /baseline endings/);
-  // A baseline that itself has the defect must not excuse a good candidate.
   const flipped = run([`--dir=${GOOD}`, `--baseline=${V0225}`]);
   assert.equal(flipped.code, 0);
   assert.equal(flipped.out.trimEnd().split("\n").at(-1), "CORRECTNESS: ok");
-});
+}
+
+function run(argv: string[]) {
+  let out = "";
+  let error = "";
+  const code = main(argv, { out: (text) => { out += text; }, error: (text) => { error += text; }, read });
+  return { code, out, err: error };
+}
+
+test("--baseline prints both columns and never changes the verdict", printsBothColumns);
 
 test("--json prints the report with the baseline", () => {
   const { out } = run([`--dir=${GOOD}`, `--baseline=${V0225}`, "--json"]);

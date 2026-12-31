@@ -2,6 +2,20 @@
   "name": "@a11ign/screenreader-fleet",
   "version": "0.1.0",
   "description": "Host-side lifecycle, health and capacity for a fleet of Windows NVDA capture workers: lease one, judge whether it is degrading, and know how many the host can afford.",
+  "keywords": [
+    "accessibility",
+    "a11y",
+    "nvda",
+    "screen-reader",
+    "windows",
+    "utm",
+    "vm"
+  ],
+  "homepage": "https://github.com/a11ign/screenreader-fleet",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/a11ign/screenreader-fleet.git"
+  },
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "exports": {
@@ -87,13 +101,35 @@
     "dist",
     "src/guest",
     "src/local-worker",
-    "src/provisioning",
-    "README.md",
-    "LICENSE"
+    "src/provisioning"
   ],
+  "scripts": {
+    "build": "rslib build",
+    "lint": "eslint .",
+    "prepack": "rslib build",
+    "test": "rstest run",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@a11ign/screenreader-worker": "0.13.13",
     "@a11ign/toolchain": "0.17.4"
+  },
+  "devDependencies": {
+    "@a11ign/evidence": "0.5.0",
+    "@a11ign/judge": "0.5.12",
+    "@changesets/cli": "3.2.0",
+    "@hey-proxie/clean-code-lint": "0.4.0",
+    "@rslib/core": "1.1.3",
+    "@rstest/core": "0.12.6",
+    "@types/node": "26.6.12",
+    "eslint": "10.17.0",
+    "eslint-plugin-jsdoc": "65.9.0",
+    "eslint-plugin-package-json": "1.15.1",
+    "jiti": "2.7.0",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "yaml": "2.9.1"
   },
   "peerDependencies": {
     "@a11ign/judge": "^0.5.12"
@@ -103,48 +139,11 @@
       "optional": true
     }
   },
-  "devDependencies": {
-    "@a11ign/evidence": "0.5.0",
-    "@a11ign/judge": "0.5.12",
-    "@changesets/cli": "3.2.0",
-    "@eslint/js": "^10.0.1",
-    "@rslib/core": "1.1.3",
-    "@rstest/core": "0.12.6",
-    "@types/node": "^26.6.12",
-    "eslint": "^10.17.0",
-    "globals": "^17.15.0",
-    "jiti": "^2.7.0",
-    "tsx": "^4.23.16",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0",
-    "yaml": "^2.9.1"
-  },
+  "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=22.15.0"
   },
   "publishConfig": {
     "access": "public"
-  },
-  "scripts": {
-    "build": "rslib build",
-    "prepack": "rslib build",
-    "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
-    "test": "rstest run"
-  },
-  "homepage": "https://github.com/a11ign/screenreader-fleet",
-  "keywords": [
-    "accessibility",
-    "a11y",
-    "nvda",
-    "screen-reader",
-    "windows",
-    "utm",
-    "vm"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/a11ign/screenreader-fleet.git"
-  },
-  "packageManager": "pnpm@10.34.5"
+  }
 }

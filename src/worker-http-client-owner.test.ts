@@ -1,5 +1,6 @@
-// Relocated from control/src/fleet-layer/worker-http-client-owner.test.ts by a11ign#5350 (the fleet-owned half).
 /**
+ * Relocated from control/src/fleet-layer/worker-http-client-owner.test.ts by a11ign#5350 (the fleet-owned half).
+ *
  * Audit §9, "the HTTP client": `requestJson` (`worker-http.ts`) exists specifically because global
  * `fetch` truncates a response silently past undici's ~300 s headers cap (see that file's own header) --
  * so a raw `fetch` reaching a capture worker is a live risk, not merely style. Four call sites were found
@@ -19,15 +20,18 @@
  * `fetch(` inside the exact function that was converted, not merely that the file changed. It covers the
  * functions THIS package owns; the call sites in the lab and the dataset-page-server exemption are checked
  * where they live.
+ *
+ * On "positive control: the detector sees a raw fetch inside the named function and only there":
+ * Without this the first test passes whether or not `isCallingRawFetch` can see anything at all.
  */
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CAPTURE_CLIENT_TIMEOUT_MS } from "./worker-http.ts";
 
-const read = (file: string) => readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8");
+const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 
 /**
  * The exact function(s) converted, per file -- checked by NAME rather than by the shape of a fetch call,
@@ -37,33 +41,34 @@ const read = (file: string) => readFileSync(fileURLToPath(new URL(`./${file}`, i
  * legitimate exception -- it fetches raw HTML, not the worker's JSON API -- and out of scope for this guard.
  */
 const CONVERTED_FUNCTIONS: Record<string, string[]> = {
-  "doctor.ts": ["httpJson"],
+  "doctor/worker-probe.ts": ["httpJson"],
   "protocol-guard.ts": ["servedProtocols"],
   "compare-workers.ts": ["diagnostics", "vitals"],
   "check-worker-code.ts": ["versionOf"],
   "code-drift.ts": ["readWorkerCode"],
 };
 
+/** Whether the function called `name` in `source` still calls `fetch(` itself. */
+const isCallingRawFetch = (source: string, name: string): boolean => /\bfetch\(/.test(functionBody(source, name));
+
+/**
+ * The text of the function called `name`: up to the next top-level function/export in `source`, or end of
+ * file -- good enough for a single-function scope.
+ */
 function functionBody(source: string, name: string): string {
-  const start = source.search(new RegExp(`\\bfunction ${name}\\(`));
+  const start = source.search(new RegExp(String.raw`\bfunction ${name}\(`));
   assert.ok(start >= 0, `could not find "function ${name}(" -- the function was renamed or removed, `
     + "which this guard needs to know about rather than silently checking nothing");
-  // Up to the next top-level function/export, or end of file -- good enough for a single-function scope.
   const rest = source.slice(start + 1);
   const nextTop = rest.search(/\n(export )?(async )?function /);
   return rest.slice(0, nextTop === -1 ? undefined : nextTop);
 }
 
-const callsRawFetch = (source: string, name: string): boolean => /\bfetch\(/.test(functionBody(source, name));
-
 test("every converted call site no longer bypasses requestJson for a worker endpoint", () => {
-  const stillRaw: string[] = [];
-  for (const [file, names] of Object.entries(CONVERTED_FUNCTIONS)) {
+  const stillRaw = Object.entries(CONVERTED_FUNCTIONS).flatMap(([file, names]) => {
     const source = read(file);
-    for (const name of names) {
-      if (callsRawFetch(source, name)) stillRaw.push(`${file} :: ${name}()`);
-    }
-  }
+    return names.filter((name) => isCallingRawFetch(source, name)).map((name) => `${file} :: ${name}()`);
+  });
   assert.deepEqual(stillRaw, [], `these functions still contain a raw fetch(:\n${stillRaw.join("\n")}`);
   const missingImport = Object.keys(CONVERTED_FUNCTIONS).filter((file) => !/requestJson/.test(read(file)));
   assert.deepEqual(missingImport, [],
@@ -72,7 +77,6 @@ test("every converted call site no longer bypasses requestJson for a worker endp
 });
 
 test("positive control: the detector sees a raw fetch inside the named function and only there", () => {
-  // Without this the test above passes whether or not `callsRawFetch` can see anything at all.
   const source = [
     "async function probe(url) {",
     "  return await fetch(url);",
@@ -84,9 +88,9 @@ test("positive control: the detector sees a raw fetch inside the named function 
     "  return fetch('x');",
     "}",
   ].join("\n");
-  assert.equal(callsRawFetch(source, "probe"), true);
-  assert.equal(callsRawFetch(source, "other"), false, "a fetch( in the NEXT function is not this function's");
-  assert.throws(() => callsRawFetch(source, "gone"), /could not find "function gone\("/);
+  assert.equal(isCallingRawFetch(source, "probe"), true);
+  assert.equal(isCallingRawFetch(source, "other"), false, "a fetch( in the NEXT function is not this function's");
+  assert.throws(() => isCallingRawFetch(source, "gone"), /could not find "function gone\("/);
 });
 
 test("the converted-function list names functions that exist, so the guard cannot go vacuous", () => {
@@ -97,8 +101,10 @@ test("the converted-function list names functions that exist, so the guard canno
   }
 });
 
-// A11-1071. The worker's numbers are written here, not imported: the pinned `@a11ign/screenreader-worker` is older
-// than the release that raised its hard timeout.
+/**
+ * A11-1071. The worker's numbers are written here, not imported: the pinned `@a11ign/screenreader-worker` is older
+ * than the release that raised its hard timeout.
+ */
 const DESKTOP_PREPARE_MS = 60_000;
 const WORKER_HARD_TIMEOUT_MS = 720_000;
 
