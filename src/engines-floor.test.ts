@@ -1,8 +1,8 @@
 /**
- * NO RUNTIME DEPENDENCY NEEDS A NEWER NODE THAN THIS PACKAGE SAYS IT RUNS ON (a11ign/a11ign#5507). `@a11ign/toolchain` moved from
- * `devDependencies` to `dependencies` at 0.5.0, and its lockfile entry says `>=22.15.0` while `engines.node` said `>=20`: a Node 20
+ * NO RUNTIME DEPENDENCY NEEDS A NEWER NODE THAN THIS PACKAGE SAYS IT RUNS ON (a11ign/a11ign#5507). `@a11ign/toolchain` was one from
+ * 0.5.0 (until A11-1247), and its lockfile entry said `>=22.15.0` while `engines.node` said `>=20`: a Node 20
  * consumer could install a production dependency whose declared engine it does not satisfy. Nothing else reads the lockfile's
- * `engines`, so the next toolchain bump would reopen it silently.
+ * `engines`, so the next dependency bump would reopen it silently.
  *
  * The lockfile is read rather than `node_modules`: it records each locked version's floor whether or not the package is installed, and
  * its importer entry names the version this package's own dependencies resolve to.
