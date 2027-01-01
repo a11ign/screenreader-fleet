@@ -37,9 +37,9 @@ function developmentTools(lockfile: Lockfile): string[] {
 function productionClosure(lockfile: Lockfile): Reached[] {
   const root = lockfile.importers["."];
   const direct = Object.entries({ ...root.dependencies, ...root.optionalDependencies });
-  const walk: Walk = { snapshots: new Map(Object.entries(lockfile.snapshots)), reached: new Map() };
+  const walk: Walk = { snapshots: new Map(Object.entries(lockfile.snapshots)), seen: new Set(), reached: [] };
   for (const [name, { version }] of direct) visit(walk, { name, version, chain: [name] });
-  return Array.from(walk.reached.values());
+  return walk.reached;
 }
 
 /**
@@ -53,10 +53,11 @@ function visit(walk: Walk, resolved: Resolved): void {
   const { name, version, chain } = resolved;
   const named = `${name}@${version}`;
   const key = walk.snapshots.has(named) ? named : version;
-  if (walk.reached.has(key)) return;
+  if (walk.seen.has(key)) return;
   const snapshot = walk.snapshots.get(key);
   if (!snapshot) throw new Error(`${key} is not in the lockfile's snapshots (${chain.join(" -> ")})`);
-  walk.reached.set(key, { name: key.slice(0, key.indexOf("@", 1)), chain });
+  walk.seen.add(key);
+  walk.reached.push({ name: key.slice(0, key.indexOf("@", 1)), chain });
   visitChildren(walk, { snapshot, chain });
 }
 

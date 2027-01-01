@@ -11,5 +11,5 @@ export type Lockfile = {
 export type Resolved = { name: string; version: string; chain: string[]; };
 export type Reached = { name: string; chain: string[]; };
 export type BuiltFile = { file: string; source: string; };
-export type Walk = { snapshots: Map<string, Snapshot>; reached: Map<string, Reached>; };
+export type Walk = { snapshots: Map<string, Snapshot>; seen: Set<string>; reached: Reached[]; };
 export type Parent = { snapshot: Snapshot; chain: string[]; };
