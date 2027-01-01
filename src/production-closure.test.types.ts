@@ -1,10 +1,14 @@
-export type Manifest = { dependencies?: Record<string, string>; peerDependencies?: Record<string, string>; };
+export type Manifest = {
+  dependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean; }>;
+};
 
 type Importer = Record<string, { version: string; }>;
 type Snapshot = { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; };
 
 export type Lockfile = {
-  importers: { ".": { dependencies?: Importer; optionalDependencies?: Importer; }; };
+  importers: { ".": { dependencies?: Importer; optionalDependencies?: Importer; devDependencies?: Importer; }; };
   snapshots: Record<string, Snapshot>;
 };
 

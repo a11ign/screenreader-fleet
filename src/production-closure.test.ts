@@ -18,28 +18,36 @@ import { parse } from "yaml";
 
 import type { BuiltFile, Lockfile, Manifest, Parent, Reached, Resolved, Walk } from "./production-closure.test.types.ts";
 
-const DEVELOPMENT_TOOL = /^(?:@a11ign\/toolchain$|typescript$|@(?:rstest|rspack|rsbuild|rslib)\/)/;
+const DEVELOPMENT_TOOL = /^(?:@a11ign\/toolchain$|typescript$|tsx$|eslint$|@(?:rstest|rspack|rsbuild|rslib)\/)/;
 
 const packageDirectory = resolve(import.meta.dirname, "..");
 const distributionDirectory = join(packageDirectory, "dist");
 
-function developmentTools(lockfile: Lockfile): string[] {
-  const tools = productionClosure(lockfile).filter(({ name }) => DEVELOPMENT_TOOL.test(name));
+function developmentTools(manifest: Manifest, lockfile: Lockfile): string[] {
+  const tools = productionClosure(manifest, lockfile).filter(({ name }) => DEVELOPMENT_TOOL.test(name));
   return tools.map(({ chain }) => chain.join(" -> "));
 }
 
 /**
- * Every package a production install of the root importer lays down, each with the first chain that reached it. A peer that pnpm
- * resolved is listed among a snapshot's `dependencies`, which is how a peer's own packages are walked too.
+ * Every package a production install of this package lays down, each with the first chain that reached it. A peer that pnpm
+ * resolved is listed among a snapshot's `dependencies`, which is how a peer's own packages are walked too. This package's own peers
+ * count unless optional, since an installer adds them.
  *
+ * @param manifest this package's `package.json`, which says which peers are required
  * @param lockfile the pnpm lockfile, as `importers` and `snapshots`
  */
-function productionClosure(lockfile: Lockfile): Reached[] {
+function productionClosure(manifest: Manifest, lockfile: Lockfile): Reached[] {
   const root = lockfile.importers["."];
-  const direct = Object.entries({ ...root.dependencies, ...root.optionalDependencies });
+  const peers = requiredPeers(manifest);
+  const lockedPeers = Object.entries(root.devDependencies ?? {}).filter(([name]) => peers.includes(name));
+  const direct = Object.entries({ ...Object.fromEntries(lockedPeers), ...root.dependencies, ...root.optionalDependencies });
   const walk: Walk = { snapshots: new Map(Object.entries(lockfile.snapshots)), seen: new Set(), reached: [] };
   for (const [name, { version }] of direct) visit(walk, { name, version, chain: [name] });
   return walk.reached;
+}
+
+function requiredPeers({ peerDependencies, peerDependenciesMeta }: Manifest): string[] {
+  return Object.keys(peerDependencies ?? {}).filter((name) => !peerDependenciesMeta?.[name]?.optional);
 }
 
 /**
@@ -66,13 +74,15 @@ function visitChildren(walk: Walk, { snapshot, chain }: Parent): void {
   for (const [name, version] of children) visit(walk, { name, version, chain: [...chain, name] });
 }
 
+const readManifest = (): Manifest => JSON.parse(readFileSync(join(packageDirectory, "package.json"), "utf8")) as Manifest;
 const readLockfile = (): Lockfile => parse(readFileSync(join(packageDirectory, "pnpm-lock.yaml"), "utf8")) as Lockfile;
 
 test("a production install of this package holds no development tool", () => {
+  const manifest = readManifest();
   const lockfile = readLockfile();
-  const names = productionClosure(lockfile).map(({ name }) => name);
+  const names = productionClosure(manifest, lockfile).map(({ name }) => name);
   assert.ok(names.includes("@guidepup/guidepup"), "the walk goes past the direct dependencies, through the worker");
-  assert.deepEqual(developmentTools(lockfile), []);
+  assert.deepEqual(developmentTools(manifest, lockfile), []);
 });
 
 test("a tool reached through a dependency's peer, an optional dependency or an alias is named with its chain", () => {
@@ -86,11 +96,20 @@ test("a tool reached through a dependency's peer, an optional dependency or an a
       "@rspack/core@2.0.0(peer@1.0.0)": {},
     },
   };
-  assert.deepEqual(developmentTools(lockfile), [
+  assert.deepEqual(developmentTools({}, lockfile), [
     "runtime -> @rstest/core",
     "runtime -> compiler",
     "extra -> @rspack/core",
   ]);
+});
+
+test("a required peer locked for development is walked, and an optional one is not", () => {
+  const lockfile: Lockfile = {
+    importers: { ".": { devDependencies: { "tsx": { version: "4.0.0" }, "eslint": { version: "10.0.0" } } } },
+    snapshots: { "tsx@4.0.0": {}, "eslint@10.0.0": {} },
+  };
+  const manifest = { peerDependencies: { "tsx": "^4", "eslint": "^10" }, peerDependenciesMeta: { "eslint": { optional: true } } };
+  assert.deepEqual(developmentTools(manifest, lockfile), ["tsx"]);
 });
 
 test("an import of a package the manifest does not promise is named, and a built-in, a sibling file and a peer are not", () => {
@@ -115,8 +134,7 @@ function importsOnlyWhatIsDeclared(context: TestContext) {
   if (!whenBuilt(context)) return;
   const files = builtFiles();
   assert.ok(files.flatMap(({ source }) => importedPackages(source)).includes("@a11ign/screenreader-worker"), "the reading finds imports");
-  const manifest = JSON.parse(readFileSync(join(packageDirectory, "package.json"), "utf8")) as Manifest;
-  assert.deepEqual(undeclaredImports(manifest, files), []);
+  assert.deepEqual(undeclaredImports(readManifest(), files), []);
 }
 
 function whenBuilt(context: TestContext): boolean {
@@ -128,7 +146,7 @@ function whenBuilt(context: TestContext): boolean {
 }
 
 function builtFiles(): BuiltFile[] {
-  const names = readdirSync(distributionDirectory, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".mjs"));
+  const names = readdirSync(distributionDirectory, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".mjs") || file.endsWith(".d.ts"));
   return names.map((file) => ({ file, source: readFileSync(join(distributionDirectory, file), "utf8") }));
 }
 
@@ -155,4 +173,4 @@ function packageOf(specifier: string): string {
   return specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
 }
 
-test("no built file imports a package that `dependencies` and `peerDependencies` do not name", importsOnlyWhatIsDeclared);
+test("no built module or declaration imports a package that `dependencies` and `peerDependencies` do not name", importsOnlyWhatIsDeclared);
