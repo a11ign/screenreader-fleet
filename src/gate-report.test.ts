@@ -120,3 +120,31 @@ test("a manifest entry that is not an object is a failed capture", () => {
   const report = gateReportOf({ dir: "d", read: (path) => files[path] ?? "" });
   assert.equal(report.failed, 1);
 });
+
+const INERT_SEAL = { heading: 0, link: 4, linkCounted: 0 };
+
+const judged = (census: Record<string, unknown>, formFields: string[] = []) =>
+  judgeCapture({ structure: { links: [], formFields }, diagnostics: [{ event: "pageState", heading: 0, link: 0, ...census }] });
+
+test("A11-1244: an aria-modal seal with the rest inert and nothing read is empty with structure, as behind a native modal", () => {
+  assert.equal(judged({ behindModal: INERT_SEAL }).emptyWithStructure, true);
+  assert.equal(judged({ behindModal: { heading: 2, link: 0, linkCounted: 0 } }).emptyWithStructure, true, "sealed headings count too");
+  assert.equal(judged({ link: 4, behindModal: { heading: 0, link: 4, linkCounted: 4 } }).emptyWithStructure, true, "the native shape");
+});
+
+test("A11-1244: the same page with the dialog's button read passes", () => {
+  const verdict = judged({ behindModal: INERT_SEAL }, ["Accept, button"]);
+  assert.deepEqual([verdict.hasStructure, verdict.emptyWithStructure], [true, false]);
+});
+
+test("A11-1244: a single heading or link, on the page or sealed off, is structure", () => {
+  for (const one of [{ heading: 1 }, { link: 1 }, { behindModal: { heading: 1, link: 0, linkCounted: 0 } }, { behindModal: { heading: 0, link: 1, linkCounted: 0 } }]) {
+    assert.equal(judged(one).hasStructure, true, JSON.stringify(one));
+  }
+});
+
+test("A11-1244: with no count of its own or behind a modal, a census has no structure", () => {
+  for (const behindModal of [undefined, null, { heading: 0, link: 0, linkCounted: 0 }]) {
+    assert.equal(judged({ behindModal }).hasStructure, false);
+  }
+});
