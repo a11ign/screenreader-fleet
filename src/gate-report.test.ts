@@ -137,6 +137,12 @@ test("A11-1244: the same page with the dialog's button read passes", () => {
   assert.deepEqual([verdict.hasStructure, verdict.emptyWithStructure], [true, false]);
 });
 
+test("A11-1244: a single heading or link, on the page or sealed off, is structure", () => {
+  for (const one of [{ heading: 1 }, { link: 1 }, { behindModal: { heading: 1, link: 0, linkCounted: 0 } }, { behindModal: { heading: 0, link: 1, linkCounted: 0 } }]) {
+    assert.equal(judged(one).hasStructure, true, JSON.stringify(one));
+  }
+});
+
 test("A11-1244: with no count of its own or behind a modal, a census has no structure", () => {
   for (const behindModal of [undefined, null, { heading: 0, link: 0, linkCounted: 0 }]) {
     assert.equal(judged({ behindModal }).hasStructure, false);
