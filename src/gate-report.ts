@@ -13,8 +13,10 @@
  * `structure-sweeps-skipped` (screenreader-worker `src/structure-self-check.ts`). The two cannot share a module (ADR 0045), so each
  * implements the definition and each repository's fixture is the same v0.22.5-shaped capture.
  *
- *   has structure       the FIRST `pageState` diagnostic carries a numeric `heading > 0` or `link > 0`. A census that failed
- *                       (`{ error: "not counted" }`) or is absent is "unknown", never "has structure".
+ *   has structure       the FIRST `pageState` diagnostic carries a numeric `heading > 0` or `link > 0`, or a
+ *                       `behindModal.heading > 0` or `behindModal.link > 0` (A11-1244: an `[inert]` seal takes what it hides out of
+ *                       `heading` and `link`). A census that failed (`{ error: "not counted" }`) or is absent is "unknown", never
+ *                       "has structure".
  *   all sweeps skipped  at least one `sweep` diagnostic, and every one has `prevStop === "browseModeNotEstablished"`.
  *   structure empty     the lengths of every array in `capture.structure` add up to 0.
  *
@@ -188,7 +190,12 @@ function allSweepsSkipped(diagnostics: Diagnostic[]): boolean {
 
 function hasStructure(diagnostics: Diagnostic[]): boolean {
   const [census] = marks(diagnostics, "pageState");
-  return census !== undefined && (count(census.heading) > 0 || count(census.link) > 0);
+  return census !== undefined && (hasHeadingOrLink(census) || hasHeadingOrLink(census.behindModal));
+}
+
+/** Whether `counts`, the census itself or what it says an open modal seals off, has a heading or a link. */
+function hasHeadingOrLink(counts: unknown): boolean {
+  return isRecord(counts) && (count(counts.heading) > 0 || count(counts.link) > 0);
 }
 
 /** The diagnostics of `capture` itself, entries that are not objects dropped. */
