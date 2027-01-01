@@ -37,17 +37,17 @@ function developmentTools(manifest: Manifest, lockfile: Lockfile): string[] {
  * @param lockfile the pnpm lockfile, as `importers` and `snapshots`
  */
 function productionClosure(manifest: Manifest, lockfile: Lockfile): Reached[] {
-  const root = lockfile.importers["."];
+  const { dependencies, optionalDependencies, devDependencies = {} } = lockfile.importers["."];
   const peers = requiredPeers(manifest);
-  const lockedPeers = Object.entries(root.devDependencies ?? {}).filter(([name]) => peers.includes(name));
-  const direct = Object.entries({ ...Object.fromEntries(lockedPeers), ...root.dependencies, ...root.optionalDependencies });
+  const lockedPeers = Object.entries(devDependencies).filter(([name]) => peers.includes(name));
+  const direct = Object.entries({ ...Object.fromEntries(lockedPeers), ...dependencies, ...optionalDependencies });
   const walk: Walk = { snapshots: new Map(Object.entries(lockfile.snapshots)), seen: new Set(), reached: [] };
   for (const [name, { version }] of direct) visit(walk, { name, version, chain: [name] });
   return walk.reached;
 }
 
-function requiredPeers({ peerDependencies, peerDependenciesMeta }: Manifest): string[] {
-  return Object.keys(peerDependencies ?? {}).filter((name) => !peerDependenciesMeta?.[name]?.optional);
+function requiredPeers({ peerDependencies = {}, peerDependenciesMeta }: Manifest): string[] {
+  return Object.keys(peerDependencies).filter((name) => !peerDependenciesMeta?.[name]?.optional);
 }
 
 /**
