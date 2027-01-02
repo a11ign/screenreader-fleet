@@ -46,8 +46,9 @@ const TRANSIENT = new RegExp([
  * Faults the WORKER named for us, which never need matching against prose.
  *
  * Both self-heal: the worker stops NVDA on any failed capture, so the next attempt cold-starts a clean
- * one. The worker now retries these itself before answering, so seeing one here means even its retry
- * did not clear it — still worth reissuing the case rather than recording a permanent failure.
+ * one. The worker retries these itself before answering, unless the fault came too late in its hard timeout,
+ * and then the answer carries `retrySkipped`. So one seen here either survived that retry or had none, and is
+ * still worth reissuing rather than recording as a permanent failure.
  */
 const TRANSIENT_FAULTS = new Set([FAULT.SCREEN_READER_MUTE, FAULT.SCREEN_READER_START_FAILED]);
 
@@ -81,11 +82,25 @@ const TRANSIENT_NETWORK_CODES = new Set([
  * error itself; an undici one hides it on `cause`. Checking both means the classification does not depend on
  * which client the caller happened to use.
  *
+ * A failure that carries the worker's `retrySkipped` is transient whatever its fault: the worker sets it only on a
+ * fault it would have retried, and had no time to (A11-849). `TRANSIENT_FAULTS` does not grow for those, since a
+ * fault the worker did retry would then be paid for twice on a page that always fails so.
+ *
  * @param error  anything a failed request threw — a node:http Error, an undici one, a string
  * @returns
  */
 export function isTransient(error: unknown): boolean {
   const failure = (error ?? {}) as Failure;
-  if (TRANSIENT_FAULTS.has(failure.code ?? "") || TRANSIENT_NETWORK_CODES.has(failure.code ?? "") || TRANSIENT_NETWORK_CODES.has(failure.cause?.code ?? "")) return true;
+  if (hasTransientCode(failure) || isRetrySkipped(failure.retrySkipped)) return true;
   return TRANSIENT.test(String(failure.message ?? error ?? ""));
+}
+
+/** The worker sends `retrySkipped` as an object of the times it weighed, so a `value` of any other kind is not its word. */
+function isRetrySkipped(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether the code alone says the `failure` heals: the worker's fault, or the network's on the error or its `cause`. */
+function hasTransientCode(failure: Failure): boolean {
+  return TRANSIENT_FAULTS.has(failure.code ?? "") || TRANSIENT_NETWORK_CODES.has(failure.code ?? "") || TRANSIENT_NETWORK_CODES.has(failure.cause?.code ?? "");
 }
