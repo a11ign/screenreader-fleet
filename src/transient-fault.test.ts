@@ -24,6 +24,12 @@ test("a retrySkipped that is no object changes nothing", () => {
   }
 });
 
+test("a network code heals wherever the client put it, on the error or on its cause", () => {
+  assert.equal(isTransient(failed("EHOSTUNREACH")), true);
+  const wrapped = new Error("request failed", { cause: { code: "EHOSTUNREACH" } });
+  assert.equal(isTransient(wrapped), true);
+});
+
 test("a lost capture stays fatal: the worker said nothing about a retry", () => {
   assert.equal(isTransient(failed("CAPTURE_LOST")), false);
 });
